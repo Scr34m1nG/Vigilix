@@ -20,6 +20,8 @@ struct CoolifyApp {
     uuid: String,
     name: Option<String>,
     fqdn: Option<String>,
+    #[serde(default)]
+    docker_compose_domains: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -86,16 +88,31 @@ fn remote_app(app: CoolifyApp) -> Option<RemoteApp> {
         .unwrap_or_else(|| app.uuid.clone());
     let url = app
         .fqdn
+        .as_deref()
         .unwrap_or_default()
         .split(',')
         .map(str::trim)
         .find(|domain| !domain.is_empty())
-        .map(normalize_url)
+        .map(str::to_owned)
+        .or_else(|| compose_domain(&app.docker_compose_domains))
+        .map(|domain| normalize_url(&domain))
         .unwrap_or_default();
     Some(RemoteApp {
         id: app.uuid,
         name,
         url,
+    })
+}
+
+fn compose_domain(domains: &Option<serde_json::Value>) -> Option<String> {
+    let object = domains.as_ref()?.as_object()?;
+    object.values().find_map(|entry| {
+        entry
+            .get("domain")
+            .and_then(|domain| domain.as_str())
+            .map(str::trim)
+            .filter(|domain| !domain.is_empty())
+            .map(str::to_owned)
     })
 }
 
@@ -136,7 +153,30 @@ mod tests {
             uuid: id.to_string(),
             name: name.map(str::to_string),
             fqdn: fqdn.map(str::to_string),
+            docker_compose_domains: None,
         }
+    }
+
+    fn compose_app(id: &str, name: &str, domains: serde_json::Value) -> CoolifyApp {
+        CoolifyApp {
+            uuid: id.to_string(),
+            name: Some(name.to_string()),
+            fqdn: None,
+            docker_compose_domains: Some(domains),
+        }
+    }
+
+    #[test]
+    fn falls_back_to_compose_domain_when_fqdn_missing() {
+        let mapped = compose_app(
+            "u1",
+            "web",
+            serde_json::json!({"web": {"domain": "https://jevbeez.hityo.cloud"}}),
+        );
+        assert_eq!(
+            remote_app(mapped).unwrap().url,
+            "https://jevbeez.hityo.cloud"
+        );
     }
 
     #[test]
