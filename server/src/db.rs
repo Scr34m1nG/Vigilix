@@ -40,6 +40,11 @@ CREATE TABLE telemetry_daily (
   avg_response_ms INTEGER,
   PRIMARY KEY (app_id, date)
 );
+"#, r#"
+CREATE TABLE ingest_state (
+  key   TEXT PRIMARY KEY,
+  value INTEGER NOT NULL
+);
 "#];
 
 #[derive(Clone, Debug)]

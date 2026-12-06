@@ -1,0 +1,290 @@
+use std::fs::File;
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::path::Path;
+
+use rusqlite::{params, OptionalExtension};
+use serde_json::Value;
+
+use crate::db::Db;
+
+use super::logs::AccessLine;
+
+const OFFSET_KEY: &str = "access_log_offset";
+const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
+
+#[derive(Debug, Default, PartialEq)]
+pub struct AccessLogSummary {
+    pub ingested: u64,
+    pub unparsed: u64,
+}
+
+pub fn ingest_file(db: &Db, path: &Path, apps: &[(String, String)]) -> std::io::Result<AccessLogSummary> {
+    let size = std::fs::metadata(path)?.len();
+    let mut offset = read_offset(db);
+    if size < offset {
+        offset = 0;
+    }
+    if size == offset {
+        return Ok(AccessLogSummary::default());
+    }
+
+    let resume_offset = size.saturating_sub(MAX_READ_BYTES).max(offset);
+    let mut reader = BufReader::new(File::open(path)?);
+    if resume_offset > 0 {
+        reader.seek(SeekFrom::Start(resume_offset))?;
+        let mut discard = String::new();
+        reader.read_line(&mut discard)?;
+    }
+
+    let mut summary = AccessLogSummary::default();
+    let mut inserted: Vec<(String, AccessLine)> = Vec::new();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let read = reader.read_line(&mut line)?;
+        if read == 0 {
+            break;
+        }
+        match parse_traefik_line(&line) {
+            Some(parse) => match match_app(apps, &parse.host, &parse.domain) {
+                Some(app_id) => {
+                    summary.ingested += 1;
+                    inserted.push((app_id, parse.line));
+                }
+                None => summary.unparsed += 1,
+            },
+            None => summary.unparsed += 1,
+        }
+    }
+
+    write_rows(db, &inserted)?;
+    write_offset(db, size);
+    Ok(summary)
+}
+
+pub struct ParsedEntry {
+    pub host: Option<String>,
+    pub domain: Option<String>,
+    pub line: AccessLine,
+}
+
+pub fn parse_traefik_line(raw: &str) -> Option<ParsedEntry> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('{') {
+        return super::logs::parse_traefik_text(trimmed);
+    }
+    let value: Value = serde_json::from_str(trimmed).ok()?;
+    let object = value.as_object()?;
+    let request = object.get("Request").and_then(|value| value.as_object());
+
+    let ts = object
+        .get("StartUTC")
+        .or_else(|| object.get("time"))
+        .and_then(|value| value.as_str())
+        .and_then(parse_rfc3339)?;
+
+    let method = request
+        .and_then(|request| request.get("Method"))
+        .and_then(|value| value.as_str())
+        .map(str::to_owned);
+    let path = request
+        .and_then(|request| request.get("Path"))
+        .and_then(|value| value.as_str())
+        .map(str::to_owned);
+    let status = request
+        .and_then(|request| request.get("StatusCode"))
+        .and_then(|value| value.as_i64().or_else(|| value.as_str()?.parse().ok()));
+    let user_agent = request
+        .and_then(|request| request.get("UserAgent"))
+        .and_then(|value| value.as_str())
+        .map(str::to_owned);
+    let host = request
+        .and_then(|request| request.get("Host"))
+        .and_then(|value| value.as_str())
+        .map(str::to_owned);
+    let ip = object
+        .get("ClientAddr")
+        .or_else(|| object.get("ClientHost"))
+        .and_then(|value| value.as_str())
+        .map(strip_port);
+    let domain = object
+        .get("RouterName")
+        .and_then(|value| value.as_str())
+        .map(str::to_owned);
+
+    if method.is_none() && path.is_none() && status.is_none() {
+        return None;
+    }
+
+    Some(ParsedEntry {
+        host,
+        domain,
+        line: AccessLine {
+            ts,
+            method,
+            path,
+            status,
+            ip,
+            user_agent,
+        },
+    })
+}
+
+fn parse_rfc3339(raw: &str) -> Option<i64> {
+    time::OffsetDateTime::parse(raw, &time::format_description::well_known::Rfc3339)
+        .ok()
+        .map(|value| value.unix_timestamp())
+}
+
+fn strip_port(addr: &str) -> String {
+    if addr.starts_with('[') {
+        if let Some(end) = addr.find(']') {
+            return addr[1..end].to_string();
+        }
+    }
+    match addr.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => {
+            host.to_string()
+        }
+        _ => addr.to_string(),
+    }
+}
+
+fn normalize_host(raw: &str) -> String {
+    let without_scheme = match raw.split_once("://") {
+        Some((_, rest)) => rest,
+        None => raw,
+    };
+    let host = without_scheme.split('/').next().unwrap_or(without_scheme);
+    let host = match host.rsplit_once(':') {
+        Some((head, port)) if port.chars().all(|c| c.is_ascii_digit()) && !port.is_empty() => head,
+        _ => host,
+    };
+    host.trim_end_matches('.').to_ascii_lowercase()
+}
+
+fn match_app(apps: &[(String, String)], host: &Option<String>, router: &Option<String>) -> Option<String> {
+    let candidates: Vec<String> = [host, router]
+        .into_iter()
+        .flatten()
+        .map(|value| normalize_host(value))
+        .collect();
+    for (app_id, url) in apps {
+        let target = normalize_host(url);
+        if target.is_empty() {
+            continue;
+        }
+        let matched = candidates.iter().any(|candidate| {
+            candidate == &target || candidate.ends_with(&format!(".{target}"))
+        });
+        if matched {
+            return Some(app_id.clone());
+        }
+    }
+    None
+}
+
+fn read_offset(db: &Db) -> u64 {
+    db.with(|conn| {
+        conn.query_row(
+            "SELECT value FROM ingest_state WHERE key = ?1",
+            [OFFSET_KEY],
+            |row| row.get::<_, i64>(0),
+        )
+        .optional()
+    })
+    .ok()
+    .flatten()
+    .unwrap_or(0)
+    .max(0) as u64
+}
+
+fn write_offset(db: &Db, offset: u64) {
+    let _ = db.with(|conn| {
+        conn.execute(
+            "INSERT INTO ingest_state (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![OFFSET_KEY, offset as i64],
+        )
+    });
+}
+
+fn write_rows(db: &Db, rows: &[(String, AccessLine)]) -> std::io::Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    db.with(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare_cached(
+                "INSERT INTO request_logs (app_id, ts, method, path, status, ip, user_agent)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )?;
+            for (app_id, line) in rows {
+                stmt.execute(params![
+                    app_id,
+                    line.ts,
+                    line.method,
+                    line.path,
+                    line.status,
+                    line.ip,
+                    line.user_agent
+                ])?;
+            }
+        }
+        tx.commit()
+    })
+    .map_err(|err| std::io::Error::other(err.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const JSON_LINE: &str = r#"{"ClientAddr":"203.0.113.7:50123","RouterName":"web@docker","Request":{"Method":"GET","Path":"/artikel","Host":"jevbeez.hityo.cloud","UserAgent":"Mozilla/5.0","StatusCode":200},"StartUTC":"2026-12-06T11:00:00Z"}"#;
+
+    #[test]
+    fn parses_traefik_json_line() {
+        let parsed = parse_traefik_line(JSON_LINE).unwrap();
+        assert_eq!(parsed.host.as_deref(), Some("jevbeez.hityo.cloud"));
+        assert_eq!(parsed.line.method.as_deref(), Some("GET"));
+        assert_eq!(parsed.line.path.as_deref(), Some("/artikel"));
+        assert_eq!(parsed.line.status, Some(200));
+        assert_eq!(parsed.line.ip.as_deref(), Some("203.0.113.7"));
+        assert_eq!(parsed.line.user_agent.as_deref(), Some("Mozilla/5.0"));
+        assert!(parsed.line.ts > 0);
+    }
+
+    #[test]
+    fn rejects_non_access_lines() {
+        assert!(parse_traefik_line("plain message").is_none());
+        assert!(parse_traefik_line(r#"{"Msg":"starting server"}"#).is_none());
+    }
+
+    #[test]
+    fn matches_app_by_host_and_router() {
+        let apps = vec![
+            ("a1".to_string(), "https://jevbeez.hityo.cloud".to_string()),
+            ("a2".to_string(), "https://vigilix.hityo.cloud".to_string()),
+        ];
+        assert_eq!(
+            match_app(&apps, &Some("jevbeez.hityo.cloud".into()), &None).as_deref(),
+            Some("a1")
+        );
+        assert_eq!(
+            match_app(&apps, &None, &Some("https://vigilix.hityo.cloud".into())).as_deref(),
+            Some("a2")
+        );
+        assert_eq!(
+            match_app(&apps, &Some("www.jevbeez.hityo.cloud".into()), &None).as_deref(),
+            Some("a1")
+        );
+        assert_eq!(match_app(&apps, &Some("unknown.example".into()), &None), None);
+    }
+
+    #[test]
+    fn normalizes_host_with_scheme_and_port() {
+        assert_eq!(normalize_host("https://A.Example.com:443/x"), "a.example.com");
+        assert_eq!(normalize_host("a.example.com"), "a.example.com");
+    }
+}

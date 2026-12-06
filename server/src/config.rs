@@ -8,6 +8,7 @@ const DB_PATH_ENV: &str = "VIGILIX_DB_PATH";
 const BIND_ADDR_ENV: &str = "VIGILIX_BIND_ADDR";
 const WEB_DIR_ENV: &str = "VIGILIX_WEB_DIR";
 const POLL_INTERVAL_ENV: &str = "VIGILIX_POLL_INTERVAL_SECS";
+const ACCESS_LOG_PATH_ENV: &str = "VIGILIX_ACCESS_LOG_PATH";
 
 const DEFAULT_WEB_DIR: &str = "web/build";
 const DEFAULT_POLL_INTERVAL_SECS: u64 = 60;
@@ -20,6 +21,7 @@ pub struct Config {
     pub bind_addr: String,
     pub web_dir: PathBuf,
     pub poll_interval_secs: u64,
+    pub access_log_path: Option<PathBuf>,
     pub admin: Option<(String, String)>,
 }
 
@@ -71,6 +73,10 @@ impl Config {
             None => DEFAULT_POLL_INTERVAL_SECS,
         };
 
+        let access_log_path = get(ACCESS_LOG_PATH_ENV)
+            .filter(|value| !value.trim().is_empty())
+            .map(PathBuf::from);
+
         let admin = match (get(USER_ENV), get(PASSWORD_ENV)) {
             (Some(user), Some(password)) => Some((user, password)),
             (None, None) => None,
@@ -89,6 +95,7 @@ impl Config {
             bind_addr,
             web_dir,
             poll_interval_secs,
+            access_log_path,
             admin,
         })
     }

@@ -130,6 +130,50 @@ fn strip_docker_timestamp(line: &str) -> Option<(i64, &str)> {
     Some((ts, rest))
 }
 
+pub fn parse_traefik_text(line: &str) -> Option<super::accesslog::ParsedEntry> {
+    let mut fields = line.split_whitespace();
+    let ip = fields.next()?.to_owned();
+    if ip == "-" || !ip.contains('.') && !ip.contains(':') {
+        return None;
+    }
+    let rest = fields.collect::<Vec<_>>();
+    if rest.len() < 3 {
+        return None;
+    }
+    let timestamped = rest.iter().find(|field| apache_timestamp(field).is_some());
+    let ts = match timestamped.and_then(|field| apache_timestamp(field)) {
+        Some(ts) => ts,
+        None => return None,
+    };
+    let request_index = rest
+        .iter()
+        .position(|field| field.starts_with("GET") || field.starts_with("POST") || field.starts_with("PUT") || field.starts_with("DELETE") || field.starts_with("HEAD") || field.starts_with("OPTIONS") || field.starts_with("PATCH"));
+    let mut method = None;
+    let mut path = None;
+    let mut status = None;
+    if let Some(index) = request_index {
+        let mut parts = rest[index].split_whitespace();
+        method = parts.next().map(str::to_owned);
+        path = parts.next().map(str::to_owned);
+        status = rest.get(index + 1).and_then(|value| value.parse::<i64>().ok());
+    }
+    if method.is_none() && path.is_none() {
+        return None;
+    }
+    Some(super::accesslog::ParsedEntry {
+        host: None,
+        domain: None,
+        line: AccessLine {
+            ts,
+            method,
+            path,
+            status,
+            ip: Some(ip),
+            user_agent: None,
+        },
+    })
+}
+
 fn apache_date_format() -> &'static [format_description::FormatItem<'static>] {
     static FORMAT: OnceLock<Vec<format_description::FormatItem<'static>>> = OnceLock::new();
     FORMAT.get_or_init(|| {

@@ -1,4 +1,5 @@
 // Owned by the ingest agent: Coolify client, prober, poller loop and retention live here.
+mod accesslog;
 mod coolify;
 mod logs;
 mod probe;
@@ -29,7 +30,7 @@ pub async fn run_poller(state: AuthBackend) {
 
     loop {
         tokio::select! {
-            _ = cycle.tick() => run_cycle(&client, &state.db).await,
+            _ = cycle.tick() => run_cycle(&client, &state.db, config.access_log_path.as_deref()).await,
             _ = retention.tick() => {
                 if let Err(err) = retention::prune(&state.db, now_secs()) {
                     tracing::warn!(error = %err, "retention prune failed");
@@ -39,7 +40,7 @@ pub async fn run_poller(state: AuthBackend) {
     }
 }
 
-async fn run_cycle(client: &CoolifyClient, db: &Db) {
+async fn run_cycle(client: &CoolifyClient, db: &Db, access_log: Option<&std::path::Path>) {
     let started = Instant::now();
     let now = now_secs();
     let mut summary = CycleSummary::default();
@@ -70,6 +71,13 @@ async fn run_cycle(client: &CoolifyClient, db: &Db) {
         match logs::ingest_app_logs(client, db, &app_id).await {
             Ok(log_summary) => tracing::debug!(app_id, ingested = log_summary.ingested, skipped = log_summary.skipped, "logs ingested"),
             Err(err) => tracing::warn!(app_id, error = %err, "log ingestion failed"),
+        }
+    }
+
+    if let Some(path) = access_log {
+        match accesslog::ingest_file(db, path, &enabled_apps(db)) {
+            Ok(summary) => tracing::debug!(ingested = summary.ingested, unparsed = summary.unparsed, "access log ingested"),
+            Err(err) => tracing::warn!(error = %err, path = %path.display(), "access log read failed"),
         }
     }
 
