@@ -1,0 +1,111 @@
+// Owned by the ingest agent: Coolify client, prober, poller loop and retention live here.
+mod coolify;
+mod logs;
+mod probe;
+mod retention;
+mod telemetry;
+
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use crate::auth::AuthBackend;
+use crate::config::Config;
+use crate::db::Db;
+use coolify::CoolifyClient;
+
+const RETENTION_INTERVAL_SECS: u64 = 60 * 60;
+
+pub async fn run_poller(state: AuthBackend) {
+    let config = match Config::from_env() {
+        Ok(config) => config,
+        Err(err) => {
+            tracing::error!(error = %err, "poller disabled: configuration invalid");
+            return;
+        }
+    };
+    let client = CoolifyClient::new(&config.coolify_url, &config.coolify_token);
+    let mut cycle = tokio::time::interval(Duration::from_secs(config.poll_interval_secs.max(1)));
+    let mut retention =
+        tokio::time::interval(Duration::from_secs(RETENTION_INTERVAL_SECS));
+
+    loop {
+        tokio::select! {
+            _ = cycle.tick() => run_cycle(&client, &state.db).await,
+            _ = retention.tick() => {
+                if let Err(err) = retention::prune(&state.db, now_secs()) {
+                    tracing::warn!(error = %err, "retention prune failed");
+                }
+            }
+        }
+    }
+}
+
+async fn run_cycle(client: &CoolifyClient, db: &Db) {
+    let started = Instant::now();
+    let now = now_secs();
+    let mut summary = CycleSummary::default();
+
+    match client.applications().await {
+        Ok(apps) => {
+            summary.apps = apps.len();
+            if let Err(err) = coolify::upsert_apps(db, &apps, now) {
+                tracing::warn!(error = %err, "app sync failed");
+            }
+        }
+        Err(err) => tracing::warn!(error = %err, "coolify app list failed"),
+    }
+
+    for (app_id, url) in enabled_apps(db) {
+        if url.is_empty() {
+            continue;
+        }
+        match probe::probe_and_record(db, client.http(), &app_id, &url, now).await {
+            Ok(outcome) => {
+                summary.probed += 1;
+                if !outcome.ok {
+                    summary.down += 1;
+                }
+            }
+            Err(err) => tracing::warn!(app_id, error = %err, "probe record failed"),
+        }
+        match logs::ingest_app_logs(client, db, &app_id).await {
+            Ok(log_summary) => tracing::debug!(app_id, ingested = log_summary.ingested, skipped = log_summary.skipped, "logs ingested"),
+            Err(err) => tracing::warn!(app_id, error = %err, "log ingestion failed"),
+        }
+    }
+
+    match telemetry::aggregate_recent_days(db, now, telemetry::AGGREGATE_DAYS) {
+        Ok(()) => {}
+        Err(err) => tracing::warn!(error = %err, "telemetry aggregation failed"),
+    }
+
+    tracing::info!(
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        apps = summary.apps,
+        probed = summary.probed,
+        down = summary.down,
+        "poll cycle complete"
+    );
+}
+
+fn enabled_apps(db: &Db) -> Vec<(String, String)> {
+    db.with(|conn| {
+        let mut stmt = conn.prepare("SELECT id, url FROM apps WHERE enabled = 1")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<Result<Vec<_>, _>>()
+    })
+    .unwrap_or_default()
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
+}
+
+#[derive(Default)]
+struct CycleSummary {
+    apps: usize,
+    probed: u64,
+    down: u64,
+}
