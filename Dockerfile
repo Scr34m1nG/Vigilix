@@ -18,8 +18,8 @@ COPY --from=rust-build /build/target/release/vigilix /app/vigilix
 COPY --from=web-build /build/build /app/web
 ENV VIGILIX_DB_PATH=/data/vigilix.db \
     VIGILIX_WEB_DIR=/app/web \
-    VIGILIX_BIND_ADDR=0.0.0.0:3000
+    VIGILIX_BIND_ADDR=0.0.0.0:8080
 RUN mkdir -p /data
 VOLUME /data
-EXPOSE 3000
+EXPOSE 8080
 CMD ["/app/vigilix"]
