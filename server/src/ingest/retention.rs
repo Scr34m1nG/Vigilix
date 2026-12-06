@@ -24,6 +24,11 @@ const LOG_COLUMNS: &[&str] = &[
     "user_agent",
     "response_ms",
     "country",
+    "device",
+    "browser",
+    "os",
+    "is_bot",
+    "is_login",
 ];
 const TELEMETRY_COLUMNS: &[&str] = &[
     "app_id",

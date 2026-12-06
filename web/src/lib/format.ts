@@ -31,6 +31,17 @@ export function fmtCount(n: number): string {
 	return String(n);
 }
 
+export function fmtShare(share: number | null): string {
+	if (share === null || share === undefined) return '—';
+	return `${Math.round(share * 100)}%`;
+}
+
+export function deviceLabel(device: string | null, isBot: boolean): string {
+	if (isBot) return 'bot';
+	if (!device) return '—';
+	return device.charAt(0).toUpperCase() + device.slice(1);
+}
+
 export function countryFlag(code: string | null): string {
 	if (!code || !/^[a-zA-Z]{2}$/.test(code)) return '';
 	const base = 0x1f1e6;

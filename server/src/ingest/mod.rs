@@ -4,6 +4,7 @@ mod coolify;
 mod probe;
 mod retention;
 mod telemetry;
+mod ua;
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -47,7 +48,7 @@ pub async fn run_poller(state: AuthBackend, config: Config) {
 
     loop {
         tokio::select! {
-            _ = cycle.tick() => run_cycle(&client, &state.db, config.access_log_path.as_deref()).await,
+            _ = cycle.tick() => run_cycle(&client, &state.db, &config).await,
             _ = retention.tick() => {
                 if let Err(err) = retention::prune(&state.db, now_secs()) {
                     tracing::warn!(error = %err, "retention prune failed");
@@ -57,7 +58,7 @@ pub async fn run_poller(state: AuthBackend, config: Config) {
     }
 }
 
-async fn run_cycle(client: &CoolifyClient, db: &Db, access_log: Option<&std::path::Path>) {
+async fn run_cycle(client: &CoolifyClient, db: &Db, config: &Config) {
     let started = Instant::now();
     let now = now_secs();
     let mut summary = CycleSummary::default();
@@ -70,6 +71,16 @@ async fn run_cycle(client: &CoolifyClient, db: &Db, access_log: Option<&std::pat
             }
         }
         Err(err) => tracing::warn!(error = %err, "coolify app list failed"),
+    }
+
+    if let Err(err) = sync_services(db, client, now).await {
+        tracing::warn!(error = %err, "service sync failed");
+    }
+
+    // The dashboard itself is a monitored target too; it needs the configured URL, not the API.
+    let self_target = coolify::self_app(&config.coolify_url);
+    if let Err(err) = coolify::upsert_apps(db, &[self_target], now) {
+        tracing::warn!(error = %err, "self app sync failed");
     }
 
     for (app_id, url) in enabled_apps(db) {
@@ -87,7 +98,7 @@ async fn run_cycle(client: &CoolifyClient, db: &Db, access_log: Option<&std::pat
         }
     }
 
-    if let Some(path) = access_log {
+    if let Some(path) = config.access_log_path.as_deref() {
         match accesslog::ingest_file(db, path, &enabled_apps(db)) {
             Ok(summary) => tracing::debug!(ingested = summary.ingested, unparsed = summary.unparsed, "access log ingested"),
             Err(err) => tracing::warn!(error = %err, path = %path.display(), "access log read failed"),
@@ -108,6 +119,14 @@ async fn run_cycle(client: &CoolifyClient, db: &Db, access_log: Option<&std::pat
     );
 
     LAST_POLL_TS.store(now_secs(), Ordering::Relaxed);
+}
+
+async fn sync_services(db: &Db, client: &CoolifyClient, now: i64) -> Result<(), String> {
+    let services = client
+        .services()
+        .await
+        .map_err(|err| format!("service list failed: {err}"))?;
+    coolify::upsert_apps(db, &services, now).map_err(|err| err.to_string())
 }
 
 fn enabled_apps(db: &Db) -> Vec<(String, String)> {

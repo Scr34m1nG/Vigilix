@@ -69,7 +69,12 @@
 			>
 				<header class="head">
 					<div class="ident">
-						<h2>{app.name}</h2>
+						<h2>
+							{app.name}
+							{#if app.kind !== 'app'}
+								<span class="kind">{app.kind === 'self' ? 'coolify' : 'service'}</span>
+							{/if}
+						</h2>
 						<a class="url" href={app.url} target="_blank" rel="noreferrer">{app.url}</a>
 					</div>
 					<Beacon status={app.enabled ? app.status : 'unknown'} />
@@ -218,6 +223,21 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+
+	.kind {
+		display: inline-block;
+		vertical-align: 0.12em;
+		margin-left: 0.4rem;
+		padding: 0.02rem 0.4rem;
+		border-radius: 6px;
+		border: 1px solid var(--edge);
+		background: rgba(255, 255, 255, 0.05);
+		color: var(--faint);
+		font-family: var(--font-mono);
+		font-size: 0.68rem;
+		font-weight: 400;
+		letter-spacing: 0;
 	}
 
 	.url {

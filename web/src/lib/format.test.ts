@@ -1,5 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { countryCode, countryFlag, countryLabel, fmtCount, fmtMs, fmtPct, fmtTsShort, sparklinePoints } from './format';
+import {
+	countryCode,
+	countryFlag,
+	countryLabel,
+	deviceLabel,
+	fmtCount,
+	fmtMs,
+	fmtPct,
+	fmtShare,
+	fmtTsShort,
+	sparklinePoints
+} from './format';
 
 describe('fmtMs', () => {
 	it('renders null as em dash', () => {
@@ -41,6 +52,31 @@ describe('fmtTsShort', () => {
 	});
 	it('stays compact at the end of a month', () => {
 		expect(fmtTsShort(new Date(2026, 11, 31, 23, 59).getTime() / 1000)).toBe('12-31 23:59');
+	});
+});
+
+describe('fmtShare', () => {
+	it('rounds a fraction to whole percent', () => {
+		expect(fmtShare(0.42)).toBe('42%');
+		expect(fmtShare(0.999)).toBe('100%');
+		expect(fmtShare(0.004)).toBe('0%');
+	});
+	it('renders null as em dash', () => {
+		expect(fmtShare(null)).toBe('—');
+	});
+});
+
+describe('deviceLabel', () => {
+	it('marks automated traffic as bot regardless of device', () => {
+		expect(deviceLabel('desktop', true)).toBe('bot');
+		expect(deviceLabel(null, true)).toBe('bot');
+	});
+	it('capitalises a known device', () => {
+		expect(deviceLabel('mobile', false)).toBe('Mobile');
+		expect(deviceLabel('desktop', false)).toBe('Desktop');
+	});
+	it('renders a missing device as em dash', () => {
+		expect(deviceLabel(null, false)).toBe('—');
 	});
 });
 

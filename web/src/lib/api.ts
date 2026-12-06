@@ -1,9 +1,12 @@
 export type AppStatus = 'up' | 'down' | 'unknown';
 
+export type OverviewKind = 'app' | 'service' | 'self';
+
 export interface OverviewApp {
 	id: string;
 	name: string;
 	url: string;
+	kind: OverviewKind;
 	enabled: boolean;
 	status: AppStatus;
 	response_ms: number | null;
@@ -22,6 +25,11 @@ export interface LogEntry {
 	country: string | null;
 	user_agent: string | null;
 	response_ms: number | null;
+	is_bot: boolean;
+	device: string | null;
+	browser: string | null;
+	os: string | null;
+	is_login: boolean;
 }
 
 export interface LogsPage {
@@ -46,6 +54,8 @@ export interface VisitorEntry {
 	first_seen: number;
 	last_seen: number;
 	user_agent: string | null;
+	is_bot: boolean;
+	bots: number;
 }
 
 export interface VisitorsPage {
@@ -53,6 +63,65 @@ export interface VisitorsPage {
 	page: number;
 	page_size: number;
 	entries: VisitorEntry[];
+}
+
+export interface DeviceEntry {
+	device: string;
+	requests: number;
+	share: number;
+	bots: number;
+}
+
+export interface BrowserEntry {
+	browser: string;
+	requests: number;
+	share: number;
+}
+
+export interface OsEntry {
+	os: string;
+	requests: number;
+	share: number;
+}
+
+export interface DevicesReport {
+	days: number;
+	requests: number;
+	humans: number;
+	bots: number;
+	devices: DeviceEntry[];
+	browsers: BrowserEntry[];
+	os: OsEntry[];
+}
+
+export interface SecurityAttempt {
+	ts: number;
+	app_id: string;
+	app_name: string;
+	path: string;
+	status: number;
+	ip: string;
+	country: string | null;
+	user_agent: string | null;
+	browser: string | null;
+	os: string | null;
+	device: string | null;
+	is_bot: boolean;
+}
+
+export interface SecuritySummary {
+	failed: number;
+	success: number;
+	unique_ips: number;
+	bot_attempts: number;
+}
+
+export interface SecurityAttempts {
+	total: number;
+	page: number;
+	page_size: number;
+	summary: SecuritySummary;
+	entries: SecurityAttempt[];
 }
 
 export interface QueryResult {
@@ -113,5 +182,21 @@ export const api = {
 		const qs = search.toString();
 		return request<VisitorsPage>(`/api/visitors${qs ? `?${qs}` : ''}`);
 	},
-	query: (sql: string) => request<QueryResult>('/api/query', { method: 'POST', body: JSON.stringify({ sql }) })
+	query: (sql: string) => request<QueryResult>('/api/query', { method: 'POST', body: JSON.stringify({ sql }) }),
+	devices: (params: { days?: number; app_id?: string }) => {
+		const search = new URLSearchParams();
+		if (params.days) search.set('days', String(params.days));
+		if (params.app_id) search.set('app_id', params.app_id);
+		const qs = search.toString();
+		return request<DevicesReport>(`/api/telemetry/devices${qs ? `?${qs}` : ''}`);
+	},
+	securityAttempts: (params: { days?: number; page?: number; app_id?: string; only_failed?: boolean }) => {
+		const search = new URLSearchParams();
+		if (params.days) search.set('days', String(params.days));
+		if (params.page) search.set('page', String(params.page));
+		if (params.app_id) search.set('app_id', params.app_id);
+		if (params.only_failed !== undefined) search.set('only_failed', String(params.only_failed));
+		const qs = search.toString();
+		return request<SecurityAttempts>(`/api/security/attempts${qs ? `?${qs}` : ''}`);
+	}
 };

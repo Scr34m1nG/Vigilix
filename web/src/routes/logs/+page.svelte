@@ -2,9 +2,9 @@
 	import { replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { onMount } from 'svelte';
-	import { api, type LogsPage, type VisitorsPage } from '$lib/api';
+	import { api, type DevicesReport, type LogsPage, type VisitorsPage } from '$lib/api';
 	import { buildLogQuery } from '$lib/logs';
-	import { countryCode, fmtMs, fmtTsShort, fmtTs } from '$lib/format';
+	import { countryCode, deviceLabel, fmtMs, fmtShare, fmtTsShort, fmtTs } from '$lib/format';
 
 	type Tab = 'traffic' | 'requests';
 	let tab = $state<Tab>('traffic');
@@ -29,6 +29,7 @@
 	let vCountry = $state('');
 	let vPage = $state(1);
 	let expanded = $state<string[]>([]);
+	let devices = $state<DevicesReport | null>(null);
 
 	const PAGE_SIZE_FALLBACK = 50;
 	const VISITOR_RANGES = [7, 30, 90];
@@ -71,9 +72,18 @@
 		}
 	}
 
+	async function loadDevices() {
+		try {
+			devices = await api.devices({ days: vDays });
+		} catch {
+			devices = null;
+		}
+	}
+
 	function applyVisitorFilters() {
 		vPage = 1;
 		loadVisitors();
+		loadDevices();
 	}
 
 	function goVisitors(delta: number) {
@@ -121,6 +131,7 @@
 
 	onMount(() => {
 		loadVisitors();
+		loadDevices();
 		void (async () => {
 			await loadApps();
 			refresh();
@@ -159,6 +170,54 @@
 
 {#if tab === 'traffic'}
 	<section class="panel" id="panel-traffic" aria-labelledby="tab-traffic">
+		{#if devices}
+			<div class="devices">
+				<div class="dev-col">
+					<h3>Device</h3>
+					{#each devices.devices.slice(0, 4) as d (d.device)}
+						<div class="dev-row">
+							<span class="dev-name">{deviceLabel(d.device, false)}</span>
+							<span class="dev-count mono">{d.requests}</span>
+							<span class="bar" aria-hidden="true"><span style="width: {Math.round(d.share * 100)}%"></span></span>
+							<span class="dev-share mono">{fmtShare(d.share)}</span>
+						</div>
+					{:else}
+						<p class="faint">No device data.</p>
+					{/each}
+				</div>
+				<div class="dev-col">
+					<h3>Browser</h3>
+					{#each devices.browsers.slice(0, 4) as b (b.browser)}
+						<div class="dev-row">
+							<span class="dev-name">{b.browser}</span>
+							<span class="dev-count mono">{b.requests}</span>
+							<span class="bar" aria-hidden="true"><span style="width: {Math.round(b.share * 100)}%"></span></span>
+							<span class="dev-share mono">{fmtShare(b.share)}</span>
+						</div>
+					{:else}
+						<p class="faint">No browser data.</p>
+					{/each}
+				</div>
+				<div class="dev-col">
+					<h3>OS</h3>
+					{#each devices.os.slice(0, 4) as o (o.os)}
+						<div class="dev-row">
+							<span class="dev-name">{o.os}</span>
+							<span class="dev-count mono">{o.requests}</span>
+							<span class="bar" aria-hidden="true"><span style="width: {Math.round(o.share * 100)}%"></span></span>
+							<span class="dev-share mono">{fmtShare(o.share)}</span>
+						</div>
+					{:else}
+						<p class="faint">No OS data.</p>
+					{/each}
+				</div>
+			</div>
+			<p class="dev-total">
+				<strong>{devices.requests}</strong> requests · <strong>{devices.humans}</strong> humans ·
+				<strong>{devices.bots}</strong> bots
+			</p>
+		{/if}
+
 		<div class="toolbar">
 			<label class="field">
 				Range
@@ -227,6 +286,7 @@
 									>
 										<span class="chev" aria-hidden="true"></span>
 										<span class="mono">{v.ip}</span>
+										{#if v.is_bot}<span class="chip bot">bot</span>{/if}
 									</button>
 								</td>
 								<td class="mono">{countryCode(v.country)}</td>
@@ -248,6 +308,7 @@
 											{:else}
 												<span class="faint">No sites recorded.</span>
 											{/if}
+											<p class="ua-line">Hits {v.hits} · bots {v.bots}</p>
 											{#if v.user_agent}
 												<p class="ua-line" title={v.user_agent}>{v.user_agent}</p>
 											{/if}
@@ -301,12 +362,13 @@
 			<div class="tablewrap" class:busy={loading}>
 				<table class="requests">
 					<colgroup>
-						<col style="width: 15%" />
+						<col style="width: 13%" />
+						<col style="width: 7%" />
+						<col style="width: 40%" />
 						<col style="width: 8%" />
-						<col style="width: 42%" />
-						<col style="width: 9%" />
 						<col style="width: 10%" />
-						<col style="width: 16%" />
+						<col style="width: 10%" />
+						<col style="width: 12%" />
 					</colgroup>
 					<thead>
 						<tr>
@@ -314,6 +376,7 @@
 							<th>Method</th>
 							<th>Path</th>
 							<th>Status</th>
+							<th>Device</th>
 							<th>Duration</th>
 							<th>Country</th>
 						</tr>
@@ -342,22 +405,32 @@
 										<span class="status {entry.status < 400 ? 'ok' : entry.status < 500 ? 'warn' : 'err'}">{entry.status}</span>
 									{:else}—{/if}
 								</td>
+								<td>
+									{#if entry.is_bot}
+										<span class="chip bot">bot</span>
+									{:else}
+										<span class="dev">{deviceLabel(entry.device, false)}</span>
+									{/if}
+								</td>
 								<td class="mono num">{fmtMs(entry.response_ms)}</td>
 								<td class="mono">{countryCode(entry.country)}</td>
 							</tr>
 							{#if open}
 								<tr class="detail">
-									<td colspan="6">
+									<td colspan="7">
 										<div class="detail-body req">
 											<div><span class="k">IP</span><span class="v mono">{entry.ip ?? '—'}</span></div>
 											<div><span class="k">Path</span><span class="v mono">{entry.path ?? '—'}</span></div>
+											<div><span class="k">Device</span><span class="v mono">{deviceLabel(entry.device, false)}</span></div>
+											<div><span class="k">Browser</span><span class="v mono">{entry.browser ?? '—'}</span></div>
+											<div><span class="k">OS</span><span class="v mono">{entry.os ?? '—'}</span></div>
 											<div class="wide"><span class="k">User agent</span><span class="v mono">{entry.user_agent ?? '—'}</span></div>
 										</div>
 									</td>
 								</tr>
 							{/if}
 						{:else}
-							<tr><td colspan="6" class="none">No requests match these filters.</td></tr>
+							<tr><td colspan="7" class="none">No requests match these filters.</td></tr>
 						{/each}
 					</tbody>
 				</table>
@@ -500,7 +573,97 @@
 	}
 
 	table.requests {
-		min-width: 42rem;
+		min-width: 48rem;
+	}
+
+	.devices {
+		display: grid;
+		grid-template-columns: repeat(3, 1fr);
+		gap: 1rem 1.4rem;
+		padding: 0 0 0.9rem;
+		margin-bottom: 0.9rem;
+		border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+	}
+
+	.dev-col h3 {
+		margin: 0 0 0.45rem;
+		font-size: 0.74rem;
+		font-weight: 500;
+		color: var(--faint);
+	}
+
+	.dev-row {
+		display: grid;
+		grid-template-columns: 1fr auto 3.4rem 2.4rem;
+		align-items: center;
+		gap: 0.5rem;
+		font-size: 0.8rem;
+		padding: 0.1rem 0;
+	}
+
+	.dev-name {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		color: var(--muted);
+	}
+
+	.dev-count,
+	.dev-share {
+		color: var(--faint);
+		font-size: 0.75rem;
+	}
+
+	.dev-share {
+		text-align: right;
+	}
+
+	.bar {
+		display: block;
+		height: 4px;
+		border-radius: 2px;
+		background: rgba(255, 255, 255, 0.07);
+		overflow: hidden;
+	}
+
+	.bar > span {
+		display: block;
+		height: 100%;
+		border-radius: 2px;
+		background: color-mix(in srgb, var(--accent) 62%, transparent);
+		transition: width 420ms var(--spring);
+	}
+
+	.dev-total {
+		margin: -0.3rem 0 0.85rem;
+		color: var(--faint);
+		font-size: 0.78rem;
+	}
+
+	.dev-total strong {
+		color: var(--muted);
+		font-family: var(--font-mono);
+		font-weight: 500;
+	}
+
+	/* Bots are not an error, so the chip stays neutral instead of borrowing a status colour. */
+	.chip {
+		font-family: var(--font-mono);
+		font-size: 0.72rem;
+		padding: 0.05rem 0.36rem;
+		border-radius: 6px;
+		border: 1px solid var(--edge);
+		color: var(--muted);
+		background: rgba(255, 255, 255, 0.06);
+	}
+
+	.chip.bot {
+		flex: none;
+	}
+
+	.dev {
+		color: var(--muted);
+		font-size: 0.82rem;
 	}
 
 	thead th {
@@ -712,6 +875,11 @@
 	@media (max-width: 640px) {
 		.panel {
 			padding: 0.85rem 0.8rem 1rem;
+		}
+
+		.devices {
+			grid-template-columns: 1fr;
+			gap: 0.8rem;
 		}
 
 		.toolbar {

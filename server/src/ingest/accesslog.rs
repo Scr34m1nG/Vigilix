@@ -6,6 +6,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
 use crate::db::Db;
+use crate::ingest::ua;
 
 const OFFSET_KEY: &str = "access_log_offset";
 const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
@@ -349,10 +350,17 @@ fn write_rows(db: &Db, rows: &[(String, AccessLine)], offset: u64) -> std::io::R
         let tx = conn.unchecked_transaction()?;
         {
             let mut stmt = tx.prepare_cached(
-                "INSERT INTO request_logs (app_id, ts, method, path, status, ip, user_agent, response_ms, country)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO request_logs
+                   (app_id, ts, method, path, status, ip, user_agent, response_ms, country,
+                    is_bot, device, browser, os, is_login)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             )?;
             for (app_id, line) in rows {
+                let info = ua::parse(line.user_agent.as_deref());
+                let is_login = line
+                    .path
+                    .as_deref()
+                    .is_some_and(ua::is_login_path);
                 stmt.execute(params![
                     app_id,
                     line.ts,
@@ -362,7 +370,12 @@ fn write_rows(db: &Db, rows: &[(String, AccessLine)], offset: u64) -> std::io::R
                     line.ip,
                     line.user_agent,
                     line.response_ms,
-                    line.country
+                    line.country,
+                    info.is_bot as i64,
+                    info.device,
+                    info.browser,
+                    info.os,
+                    is_login as i64
                 ])?;
             }
         }
@@ -553,6 +566,48 @@ mod tests {
         assert_eq!(summary.ingested, 2);
         assert_eq!(read_offset(&db), content.len() as u64);
         assert_eq!(count(&db, "SELECT COUNT(*) FROM request_logs"), 2);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn ingest_stores_parsed_user_agent_and_login_flag() {
+        let db = db();
+        db.with(|conn| {
+            conn.execute(
+                "INSERT INTO apps (id, name, url, enabled, created_at)
+                 VALUES ('a2', 'vigilix', 'https://vigilix.hityo.cloud', 1, 0)",
+                [],
+            )
+        })
+        .unwrap();
+        let apps = vec![(
+            "a2".to_string(),
+            "https://vigilix.hityo.cloud".to_string(),
+        )];
+        let path = temp_log("ua");
+        let login = r#"{"ClientAddr":"1.2.3.4:1234","DownstreamStatus":200,"RequestMethod":"POST","RequestPath":"/login","RequestHost":"vigilix.hityo.cloud","request_User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36","StartUTC":"2026-12-06T12:19:00Z"}"#;
+        std::fs::write(&path, format!("{FLAT_LINE}\n{login}\n")).unwrap();
+
+        ingest_file(&db, &path, &apps).unwrap();
+
+        let rows: Vec<(i64, String, String, String, i64)> = db.with(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT is_bot, device, browser, os, is_login FROM request_logs ORDER BY id")
+                .unwrap();
+            stmt.query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+        });
+        assert_eq!(
+            rows,
+            vec![
+                (1, "bot".into(), "curl".into(), "bot".into(), 0),
+                (0, "desktop".into(), "chrome".into(), "windows".into(), 1),
+            ]
+        );
         std::fs::remove_file(&path).ok();
     }
 

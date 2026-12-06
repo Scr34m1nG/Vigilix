@@ -55,6 +55,16 @@ CREATE INDEX IF NOT EXISTS idx_logs_app_ts ON request_logs(app_id, ts);
 "#, r#"
 PRAGMA auto_vacuum = INCREMENTAL;
 VACUUM;
+"#, r#"
+ALTER TABLE apps ADD COLUMN kind TEXT NOT NULL DEFAULT 'app';
+"#, r#"
+ALTER TABLE request_logs ADD COLUMN is_bot INTEGER NOT NULL DEFAULT 0;
+"#, r#"
+ALTER TABLE request_logs ADD COLUMN device TEXT;
+ALTER TABLE request_logs ADD COLUMN browser TEXT;
+ALTER TABLE request_logs ADD COLUMN os TEXT;
+"#, r#"
+ALTER TABLE request_logs ADD COLUMN is_login INTEGER NOT NULL DEFAULT 0;
 "#];
 
 #[derive(Clone, Debug)]
@@ -169,6 +179,49 @@ mod tests {
         })
         .unwrap();
         assert_eq!(columns.iter().filter(|name| *name == "country").count(), 1);
+    }
+
+    #[test]
+    fn migration_adds_app_kind() {
+        let db = Db::open(":memory:").unwrap();
+        db.migrate().unwrap();
+        db.migrate().unwrap();
+        let columns: Vec<String> = db.with(|conn| {
+            let mut stmt = conn.prepare("PRAGMA table_info(apps)").unwrap();
+            stmt.query_map([], |row| row.get::<_, String>(1))
+                .unwrap()
+                .collect::<Result<_, _>>()
+        })
+        .unwrap();
+        assert_eq!(columns.iter().filter(|name| *name == "kind").count(), 1);
+        db.with(|conn| {
+            conn.execute(
+                "INSERT INTO apps (id, name, url, created_at) VALUES ('a', 'x', '', 0)",
+                [],
+            )
+        })
+        .unwrap();
+        let kind: String = db
+            .with(|conn| conn.query_row("SELECT kind FROM apps WHERE id = 'a'", [], |row| row.get(0)))
+            .unwrap();
+        assert_eq!(kind, "app", "existing rows must default to kind='app'");
+    }
+
+    #[test]
+    fn migration_adds_request_log_device_columns() {
+        let db = Db::open(":memory:").unwrap();
+        db.migrate().unwrap();
+        db.migrate().unwrap();
+        let columns: Vec<String> = db.with(|conn| {
+            let mut stmt = conn.prepare("PRAGMA table_info(request_logs)").unwrap();
+            stmt.query_map([], |row| row.get::<_, String>(1))
+                .unwrap()
+                .collect::<Result<_, _>>()
+        })
+        .unwrap();
+        for name in ["is_bot", "device", "browser", "os", "is_login"] {
+            assert_eq!(columns.iter().filter(|column| *column == name).count(), 1, "{name}");
+        }
     }
 
     #[test]

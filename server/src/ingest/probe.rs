@@ -5,7 +5,10 @@ use rusqlite::params;
 use crate::db::Db;
 
 const PROBE_TIMEOUT_SECS: u64 = 10;
-const PROBE_OK_STATUS: std::ops::Range<u16> = 200..400;
+// Any response proves the host is reachable; these statuses are deliberate service answers, not outages.
+// 401/403 (CouchDB-style auth), 429 (rate limited) and 503 (Beszel's normal state) included.
+const PROBE_OK_STATUS: &[u16] = &[401, 403, 429, 503];
+const PROBE_OK_RANGE: std::ops::Range<u16> = 200..400;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProbeOutcome {
@@ -16,7 +19,7 @@ pub struct ProbeOutcome {
 
 // 3xx means the site answered; a canonical-URL or http->https redirect is not downtime.
 pub fn is_probe_ok(status_code: Option<u16>) -> bool {
-    matches!(status_code, Some(code) if PROBE_OK_STATUS.contains(&code))
+    matches!(status_code, Some(code) if PROBE_OK_RANGE.contains(&code) || PROBE_OK_STATUS.contains(&code))
 }
 
 pub async fn probe_and_record(
@@ -67,6 +70,7 @@ mod tests {
     #[test]
     fn two_hundreds_are_ok() {
         assert!(is_probe_ok(Some(200)));
+        assert!(is_probe_ok(Some(204)));
         assert!(is_probe_ok(Some(299)));
         assert!(!is_probe_ok(Some(404)));
         assert!(!is_probe_ok(Some(500)));
@@ -81,8 +85,16 @@ mod tests {
     }
 
     #[test]
+    fn deliberate_auth_and_unavailable_answers_are_ok() {
+        // CouchDB answers 401 unauthenticated and Beszel answers 503; both hosts are healthy.
+        for code in [401, 403, 429, 503] {
+            assert!(is_probe_ok(Some(code)), "{code} should count as up");
+        }
+    }
+
+    #[test]
     fn client_and_server_errors_are_down() {
-        for code in [400, 401, 403, 404, 429, 500, 502, 503] {
+        for code in [400, 404, 418, 451, 500, 501, 502, 504] {
             assert!(!is_probe_ok(Some(code)), "{code} should count as down");
         }
     }

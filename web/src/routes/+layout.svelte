@@ -14,6 +14,7 @@
 	const nav = [
 		{ href: '/', label: 'Dashboard' },
 		{ href: '/logs', label: 'Logs' },
+		{ href: '/security', label: 'Security' },
 		{ href: '/sql', label: 'SQL' }
 	];
 
