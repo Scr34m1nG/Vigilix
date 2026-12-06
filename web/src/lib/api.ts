@@ -19,6 +19,7 @@ export interface LogEntry {
 	path: string | null;
 	status: number | null;
 	ip: string | null;
+	country: string | null;
 	user_agent: string | null;
 	response_ms: number | null;
 }
@@ -28,6 +29,30 @@ export interface LogsPage {
 	page: number;
 	page_size: number;
 	entries: LogEntry[];
+}
+
+export interface VisitorApp {
+	id: string;
+	name: string;
+	hits: number;
+}
+
+export interface VisitorEntry {
+	ip: string;
+	country: string | null;
+	hits: number;
+	app_count: number;
+	apps: VisitorApp[];
+	first_seen: number;
+	last_seen: number;
+	user_agent: string | null;
+}
+
+export interface VisitorsPage {
+	total: number;
+	page: number;
+	page_size: number;
+	entries: VisitorEntry[];
 }
 
 export interface QueryResult {
@@ -77,6 +102,15 @@ export const api = {
 		if (params.page) search.set('page', String(params.page));
 		const qs = search.toString();
 		return request<LogsPage>(`/api/apps/${id}/logs${qs ? `?${qs}` : ''}`);
+	},
+	visitors: (params: { days?: number; q?: string; country?: string; page?: number }) => {
+		const search = new URLSearchParams();
+		if (params.days) search.set('days', String(params.days));
+		if (params.q) search.set('q', params.q);
+		if (params.country) search.set('country', params.country);
+		if (params.page) search.set('page', String(params.page));
+		const qs = search.toString();
+		return request<VisitorsPage>(`/api/visitors${qs ? `?${qs}` : ''}`);
 	},
 	query: (sql: string) => request<QueryResult>('/api/query', { method: 'POST', body: JSON.stringify({ sql }) })
 };

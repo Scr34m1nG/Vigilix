@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fmtCount, fmtMs, fmtPct, fmtTsShort, sparklinePoints } from './format';
+import { countryFlag, countryLabel, fmtCount, fmtMs, fmtPct, fmtTsShort, sparklinePoints } from './format';
 
 describe('fmtMs', () => {
 	it('renders null as em dash', () => {
@@ -41,6 +41,33 @@ describe('fmtTsShort', () => {
 	});
 	it('stays compact at the end of a month', () => {
 		expect(fmtTsShort(new Date(2026, 11, 31, 23, 59).getTime() / 1000)).toBe('12-31 23:59');
+	});
+});
+
+describe('countryFlag', () => {
+	it('derives the flag from a valid code', () => {
+		expect(countryFlag('ID')).toBe('🇮🇩');
+	});
+	it('accepts lowercase input', () => {
+		expect(countryFlag('de')).toBe('🇩🇪');
+	});
+	it('renders null as empty', () => {
+		expect(countryFlag(null)).toBe('');
+	});
+	it('renders too-short or invalid codes as empty', () => {
+		expect(countryFlag('')).toBe('');
+		expect(countryFlag('USA')).toBe('');
+		expect(countryFlag('1D')).toBe('');
+	});
+});
+
+describe('countryLabel', () => {
+	it('renders flag and upper-case code', () => {
+		expect(countryLabel('id')).toBe('🇮🇩 ID');
+	});
+	it('renders null as em dash', () => {
+		expect(countryLabel(null)).toBe('—');
+		expect(countryLabel('USA')).toBe('—');
 	});
 });
 

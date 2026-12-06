@@ -56,6 +56,7 @@ pub struct AccessLine {
     pub ip: Option<String>,
     pub user_agent: Option<String>,
     pub response_ms: Option<i64>,
+    pub country: Option<String>,
 }
 
 pub async fn ingest_app_logs(
@@ -84,8 +85,8 @@ pub async fn ingest_app_logs(
         let tx = conn.unchecked_transaction()?;
         {
             let mut stmt = tx.prepare_cached(
-                "INSERT INTO request_logs (app_id, ts, method, path, status, ip, user_agent, response_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO request_logs (app_id, ts, method, path, status, ip, user_agent, response_ms, country)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )?;
             for line in &parsed {
                 stmt.execute(params![
@@ -96,7 +97,8 @@ pub async fn ingest_app_logs(
                     line.status,
                     line.ip,
                     line.user_agent,
-                    line.response_ms
+                    line.response_ms,
+                    line.country
                 ])?;
             }
         }
@@ -174,6 +176,7 @@ pub fn parse_traefik_text(line: &str) -> Option<super::accesslog::ParsedEntry> {
             ip: Some(ip),
             user_agent: None,
             response_ms: None,
+            country: None,
         },
     })
 }
@@ -231,6 +234,7 @@ fn parse_text(rest: &str, docker_ts: Option<i64>) -> Option<AccessLine> {
         ip,
         user_agent,
         response_ms: None,
+        country: None,
     })
 }
 
@@ -285,6 +289,7 @@ fn parse_json(line: &str, ts: i64) -> Option<AccessLine> {
         ip,
         user_agent,
         response_ms,
+        country: None,
     })
 }
 
@@ -325,6 +330,7 @@ mod tests {
             ip: Some(ip.into()),
             user_agent: Some(ua.into()),
             response_ms: None,
+            country: None,
         }
     }
 
@@ -358,6 +364,7 @@ mod tests {
                 ip: Some("203.0.113.7".into()),
                 user_agent: None,
                 response_ms: None,
+                country: None,
             })
         );
     }

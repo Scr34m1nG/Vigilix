@@ -31,6 +31,18 @@ export function fmtCount(n: number): string {
 	return String(n);
 }
 
+export function countryFlag(code: string | null): string {
+	if (!code || !/^[a-zA-Z]{2}$/.test(code)) return '';
+	const base = 0x1f1e6;
+	return [...code.toUpperCase()].map((c) => String.fromCodePoint(base + c.charCodeAt(0) - 65)).join('');
+}
+
+export function countryLabel(code: string | null): string {
+	const flag = countryFlag(code);
+	if (!flag || !code) return '—';
+	return `${flag} ${code.toUpperCase()}`;
+}
+
 export function sparklinePoints(values: number[], width: number, height: number, pad = 2): string {
 	const n = values.length;
 	if (n === 0) return '';

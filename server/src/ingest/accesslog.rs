@@ -118,6 +118,10 @@ pub fn parse_traefik_line(raw: &str) -> Option<ParsedEntry> {
         .and_then(|value| value.as_str())
         .map(str::to_owned);
     let ip = client_ip(object, nested);
+    let country = field("request_Cf-Ipcountry", "Cf-Ipcountry")
+        .or_else(|| object.get("Cf-Ipcountry"))
+        .and_then(|value| value.as_str())
+        .and_then(normalize_country);
     let domain = object
         .get("RouterName")
         .and_then(|value| value.as_str())
@@ -142,8 +146,16 @@ pub fn parse_traefik_line(raw: &str) -> Option<ParsedEntry> {
             ip,
             user_agent,
             response_ms,
+            country,
         },
     })
+}
+
+const NULL_COUNTRIES: &[&str] = &["", "-", "XX", "T1"];
+
+fn normalize_country(raw: &str) -> Option<String> {
+    let code = raw.trim().to_ascii_uppercase();
+    (!NULL_COUNTRIES.contains(&code.as_str())).then_some(code)
 }
 
 fn parse_rfc3339(raw: &str) -> Option<i64> {
@@ -265,8 +277,8 @@ fn write_rows(db: &Db, rows: &[(String, AccessLine)]) -> std::io::Result<()> {
         let tx = conn.unchecked_transaction()?;
         {
             let mut stmt = tx.prepare_cached(
-                "INSERT INTO request_logs (app_id, ts, method, path, status, ip, user_agent, response_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                "INSERT INTO request_logs (app_id, ts, method, path, status, ip, user_agent, response_ms, country)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             )?;
             for (app_id, line) in rows {
                 stmt.execute(params![
@@ -277,7 +289,8 @@ fn write_rows(db: &Db, rows: &[(String, AccessLine)]) -> std::io::Result<()> {
                     line.status,
                     line.ip,
                     line.user_agent,
-                    line.response_ms
+                    line.response_ms,
+                    line.country
                 ])?;
             }
         }
@@ -335,6 +348,41 @@ mod tests {
     fn parses_duration_nanos_as_ms() {
         let raw = r#"{"ClientAddr":"203.0.113.7:50123","RouterName":"web@docker","Request":{"Method":"GET","Path":"/artikel","Host":"jevbeez.hityo.cloud","UserAgent":"Mozilla/5.0","StatusCode":200},"StartUTC":"2026-12-06T11:00:00Z","Duration":61809437}"#;
         assert_eq!(parse_traefik_line(raw).unwrap().line.response_ms, Some(61));
+    }
+
+    #[test]
+    fn parses_go_canonical_ipcountry_key() {
+        let raw = r#"{"ClientAddr":"1.2.3.4:1234","RequestMethod":"GET","RequestPath":"/","RequestHost":"vigilix.hityo.cloud","request_Cf-Ipcountry":"ID","StartUTC":"2026-12-06T12:19:00Z"}"#;
+        assert_eq!(
+            parse_traefik_line(raw).unwrap().line.country.as_deref(),
+            Some("ID")
+        );
+    }
+
+    #[test]
+    fn parses_ipcountry_without_prefix_and_nested() {
+        let flat = r#"{"ClientAddr":"1.2.3.4:1234","RequestMethod":"GET","RequestPath":"/","Cf-Ipcountry":"SG","StartUTC":"2026-12-06T12:19:00Z"}"#;
+        assert_eq!(
+            parse_traefik_line(flat).unwrap().line.country.as_deref(),
+            Some("SG")
+        );
+        let nested = r#"{"ClientAddr":"1.2.3.4:1234","Request":{"Method":"GET","Path":"/","Cf-Ipcountry":"my"},"StartUTC":"2026-12-06T12:19:00Z"}"#;
+        assert_eq!(
+            parse_traefik_line(nested).unwrap().line.country.as_deref(),
+            Some("MY")
+        );
+    }
+
+    #[test]
+    fn null_countries_become_none() {
+        for value in ["", " ", "-", "XX", "T1", "t1"] {
+            assert_eq!(normalize_country(value), None, "{value:?} should be null");
+        }
+    }
+
+    #[test]
+    fn lowercase_ipcountry_is_uppercased() {
+        assert_eq!(normalize_country(" id "), Some("ID".to_string()));
     }
 
     fn temp_log(name: &str) -> std::path::PathBuf {

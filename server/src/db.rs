@@ -47,6 +47,8 @@ CREATE TABLE ingest_state (
 );
 "#, r#"
 ALTER TABLE request_logs ADD COLUMN response_ms INTEGER;
+"#, r#"
+ALTER TABLE request_logs ADD COLUMN country TEXT;
 "#];
 
 #[derive(Clone, Debug)]
@@ -139,6 +141,21 @@ mod tests {
         })
         .unwrap();
         assert_eq!(columns.iter().filter(|name| *name == "response_ms").count(), 1);
+    }
+
+    #[test]
+    fn migration_adds_request_log_country() {
+        let db = Db::open(":memory:").unwrap();
+        db.migrate().unwrap();
+        db.migrate().unwrap();
+        let columns: Vec<String> = db.with(|conn| {
+            let mut stmt = conn.prepare("PRAGMA table_info(request_logs)").unwrap();
+            stmt.query_map([], |row| row.get::<_, String>(1))
+                .unwrap()
+                .collect::<Result<_, _>>()
+        })
+        .unwrap();
+        assert_eq!(columns.iter().filter(|name| *name == "country").count(), 1);
     }
 
     #[test]
