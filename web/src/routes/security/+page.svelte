@@ -134,14 +134,12 @@
 		<div class="tablewrap" class:busy={loading}>
 			<table>
 				<colgroup>
-					<col style="width: 13%" />
-					<col style="width: 15%" />
-					<col style="width: 22%" />
-					<col style="width: 8%" />
-					<col style="width: 16%" />
-					<col style="width: 6%" />
 					<col style="width: 14%" />
-					<col style="width: 6%" />
+					<col style="width: 16%" />
+					<col style="width: 26%" />
+					<col style="width: 9%" />
+					<col style="width: 22%" />
+					<col style="width: 13%" />
 				</colgroup>
 				<thead>
 					<tr>
@@ -150,9 +148,7 @@
 						<th>Path</th>
 						<th>Status</th>
 						<th>IP</th>
-						<th>Country</th>
 						<th>Client</th>
-						<th>Bot</th>
 					</tr>
 				</thead>
 				<tbody>
@@ -178,19 +174,15 @@
 								<span class="status {entry.status < 400 ? 'ok' : entry.status < 500 ? 'warn' : 'err'}">{entry.status}</span>
 							</td>
 							<td class="mono cell" title={entry.ip}>{entry.ip}</td>
-							<td class="mono">{countryCode(entry.country)}</td>
-							<td class="cell client" title="{entry.browser ?? 'unknown'} / {entry.os ?? 'unknown'}">{deviceLabel(entry.device, false)} / {entry.browser ?? '-'}</td>
-							<td>
-								{#if entry.is_bot}
-									<span class="chip bot">bot</span>
-								{:else}
-									<span class="faint">—</span>
-								{/if}
+							<td class="cell client" title={`${entry.country ?? ''} ${entry.browser ?? 'unknown'} / ${entry.os ?? 'unknown'}`}>
+								<span class="cc mono">{countryCode(entry.country)}</span>
+								<span class="dev">{deviceLabel(entry.device, false)}</span>
+								{#if entry.is_bot}<span class="chip bot">bot</span>{/if}
 							</td>
 						</tr>
 						{#if open}
 							<tr class="detail">
-								<td colspan="8">
+								<td colspan="6">
 									<div class="detail-body">
 										<div><span class="k">User agent</span><span class="v mono">{entry.user_agent ?? '—'}</span></div>
 										<div><span class="k">Target</span><span class="v mono">{entry.app_name} · {entry.app_id}</span></div>
@@ -200,7 +192,7 @@
 						{/if}
 					{:else}
 						<tr>
-							<td colspan="8" class="none">
+							<td colspan="6" class="none">
 								No {onlyFailed ? 'failed ' : ''}login attempts were recorded in the last {days} days.
 							</td>
 						</tr>
@@ -310,7 +302,7 @@
 
 	table {
 		width: 100%;
-		min-width: 58rem;
+		min-width: 42rem;
 		border-collapse: collapse;
 		table-layout: fixed;
 		font-size: 0.87rem;
@@ -349,6 +341,17 @@
 
 	tbody tr:last-child td {
 		border-bottom: none;
+	}
+
+	.cell.client {
+		display: flex;
+		align-items: center;
+		gap: 0.45rem;
+	}
+
+	.cc {
+		letter-spacing: 0.04em;
+		color: var(--muted);
 	}
 
 	.cell {
