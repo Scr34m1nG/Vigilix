@@ -1,0 +1,12 @@
+services:
+  vigilix:
+    build: .
+    ports:
+      - "3000:3000"
+    env_file: .env
+    volumes:
+      - vigilix-data:/data
+    restart: unless-stopped
+
+volumes:
+  vigilix-data:

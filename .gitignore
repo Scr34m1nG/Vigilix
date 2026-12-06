@@ -1,0 +1,14 @@
+node_modules/
+.svelte-kit/
+build/
+dist/
+target/
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.*
+!.env.example
+.DS_Store
+Thumbs.db
+*.log
