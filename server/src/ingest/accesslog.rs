@@ -117,12 +117,20 @@ pub fn parse_traefik_line(raw: &str) -> Option<ParsedEntry> {
         .or_else(|| field("request_Host", "Host"))
         .and_then(|value| value.as_str())
         .map(str::to_owned);
-    let ip = field("request_X-Forwarded-For", "X-Forwarded-For")
+    let ip = field("request_CF-Connecting-IP", "CF-Connecting-IP")
+        .or_else(|| field("request_X-Real-IP", "X-Real-IP"))
         .and_then(|value| value.as_str())
-        .and_then(|value| value.split(',').next())
         .map(str::trim)
-        .filter(|first| !first.is_empty())
+        .filter(|value| !value.is_empty())
         .map(str::to_owned)
+        .or_else(|| {
+            field("request_X-Forwarded-For", "X-Forwarded-For")
+                .and_then(|value| value.as_str())
+                .and_then(|value| value.split(',').next())
+                .map(str::trim)
+                .filter(|first| !first.is_empty())
+                .map(str::to_owned)
+        })
         .or_else(|| {
             object
                 .get("ClientAddr")
