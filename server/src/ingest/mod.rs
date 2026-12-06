@@ -82,7 +82,10 @@ async fn run_cycle(client: &CoolifyClient, db: &Db, access_log: Option<&std::pat
                 let listing = std::fs::read_dir(&parent)
                     .map(|entries| entries.filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().to_string())).collect::<Vec<_>>().join(","))
                     .unwrap_or_else(|e| format!("<unreadable: {e}>"));
-                tracing::warn!(error = %err, dir = %parent, dir_entries = %listing, "access log read failed");
+                let mounts = std::fs::read_to_string("/proc/self/mountinfo")
+                    .map(|text| text.lines().filter(|line| line.contains("traefik-logs")).map(str::to_owned).collect::<Vec<_>>().join(" | "))
+                    .unwrap_or_else(|e| format!("<unreadable: {e}>"));
+                tracing::warn!(error = %err, dir = %parent, dir_entries = %listing, mountinfo = %mounts, "access log read failed");
             }
         }
     }
