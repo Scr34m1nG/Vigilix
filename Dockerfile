@@ -8,7 +8,7 @@ RUN npm run build
 FROM rust:1-slim AS rust-build
 WORKDIR /build
 COPY server/Cargo.toml server/Cargo.lock ./
-RUN mkdir src && echo "fn main() {}" > src/main.rs && cargo build --release && rm -rf src target
+RUN mkdir src && echo "fn main() {}" > src/main.rs && cargo build --release && rm -rf src
 COPY server/ ./
 RUN touch src/main.rs && cargo build --release
 
