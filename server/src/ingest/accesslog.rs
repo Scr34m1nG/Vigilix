@@ -117,11 +117,19 @@ pub fn parse_traefik_line(raw: &str) -> Option<ParsedEntry> {
         .or_else(|| field("request_Host", "Host"))
         .and_then(|value| value.as_str())
         .map(str::to_owned);
-    let ip = object
-        .get("ClientAddr")
-        .or_else(|| object.get("ClientHost"))
+    let ip = field("request_X-Forwarded-For", "X-Forwarded-For")
         .and_then(|value| value.as_str())
-        .map(strip_port);
+        .and_then(|value| value.split(',').next())
+        .map(str::trim)
+        .filter(|first| !first.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            object
+                .get("ClientAddr")
+                .or_else(|| object.get("ClientHost"))
+                .and_then(|value| value.as_str())
+                .map(strip_port)
+        });
     let domain = object
         .get("RouterName")
         .and_then(|value| value.as_str())
@@ -265,6 +273,13 @@ mod tests {
     const JSON_LINE: &str = r#"{"ClientAddr":"203.0.113.7:50123","RouterName":"web@docker","Request":{"Method":"GET","Path":"/artikel","Host":"jevbeez.hityo.cloud","UserAgent":"Mozilla/5.0","StatusCode":200},"StartUTC":"2026-12-06T11:00:00Z"}"#;
 
     const FLAT_LINE: &str = r#"{"ClientAddr":"104.22.66.181:26252","ClientHost":"104.22.66.181","DownstreamStatus":200,"OriginStatus":200,"RequestMethod":"GET","RequestPath":"/","RequestHost":"vigilix.hityo.cloud","request_User-Agent":"curl/8.9","RouterName":"vigilix@docker","StartUTC":"2026-12-06T12:19:00Z"}"#;
+
+    #[test]
+    fn prefers_forwarded_client_over_edge_address() {
+        let raw = r#"{"ClientAddr":"172.70.1.1:1234","DownstreamStatus":200,"RequestMethod":"GET","RequestPath":"/","RequestHost":"vigilix.hityo.cloud","request_X-Forwarded-For":"203.0.113.7, 172.70.1.1","StartUTC":"2026-12-06T12:19:00Z"}"#;
+        let parsed = parse_traefik_line(raw).unwrap();
+        assert_eq!(parsed.line.ip.as_deref(), Some("203.0.113.7"));
+    }
 
     #[test]
     fn parses_traefik_flat_v3_line() {

@@ -26,6 +26,7 @@ const LOGIN_MAX_ATTEMPTS: u32 = 5;
 const LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
 const MAX_TRACKED_CLIENTS: usize = 4096;
 const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
+const CF_CONNECTING_IP_HEADER: &str = "cf-connecting-ip";
 const UNKNOWN_CLIENT: &str = "unknown";
 // argon2id hash of a throwaway string, used only to spend the same CPU time when the user does
 // not exist, so login timing cannot reveal whether a username is valid.
@@ -185,17 +186,26 @@ impl LoginLimiter {
     }
 }
 
-// The closest hop wins: Traefik appends the real peer to any client-supplied X-Forwarded-For, so
-// the first entry is spoofable and rotating it would bypass the limiter. The last entry is the one
-// our own proxy wrote.
+// Cloudflare sits in front of Traefik, so the peer and the trailing X-Forwarded-For entry are both
+// Cloudflare edge IPs that rotate per request. CF-Connecting-IP carries the real client.
+// shortcut: assumes traffic arrives through Cloudflare; a direct-to-origin client can rotate the
+// key, so this limiter is defense in depth rather than the only control.
 fn client_ip(headers: &HeaderMap, peer: Option<SocketAddr>) -> String {
     headers
-        .get(HeaderName::from_static(FORWARDED_FOR_HEADER))
+        .get(HeaderName::from_static(CF_CONNECTING_IP_HEADER))
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.rsplit(',').next())
         .map(str::trim)
-        .filter(|last| !last.is_empty())
+        .filter(|value| !value.is_empty())
         .map(str::to_string)
+        .or_else(|| {
+            headers
+                .get(HeaderName::from_static(FORWARDED_FOR_HEADER))
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.split(',').next())
+                .map(str::trim)
+                .filter(|first| !first.is_empty())
+                .map(str::to_string)
+        })
         .or_else(|| peer.map(|addr| addr.ip().to_string()))
         .unwrap_or_else(|| UNKNOWN_CLIENT.to_string())
 }
@@ -612,24 +622,36 @@ mod tests {
     }
 
     #[test]
-    fn client_ip_uses_closest_proxy_hop() {
+    fn client_ip_prefers_cloudflare_header() {
         let mut headers = HeaderMap::new();
-        let peer: SocketAddr = "10.0.0.9:5000".parse().unwrap();
-        assert_eq!(client_ip(&headers, Some(peer)), "10.0.0.9");
-
         headers.insert(
             HeaderName::from_static(FORWARDED_FOR_HEADER),
+            HeaderValue::from_static("203.0.113.7, 172.70.1.1"),
+        );
+        headers.insert(
+            HeaderName::from_static(CF_CONNECTING_IP_HEADER),
             HeaderValue::from_static("198.51.100.4"),
         );
+        let peer: SocketAddr = "10.0.0.9:5000".parse().unwrap();
         assert_eq!(client_ip(&headers, Some(peer)), "198.51.100.4");
-        assert_eq!(client_ip(&headers, None), "198.51.100.4");
+    }
 
-        // A spoofed prefix must not win over the hop our own proxy appended.
+    #[test]
+    fn client_ip_uses_first_forwarded_hop_when_cloudflare_header_absent() {
+        let mut headers = HeaderMap::new();
         headers.insert(
             HeaderName::from_static(FORWARDED_FOR_HEADER),
-            HeaderValue::from_static("1.1.1.1, 203.0.113.7"),
+            HeaderValue::from_static("203.0.113.7, 172.70.1.1"),
         );
+        let peer: SocketAddr = "10.0.0.9:5000".parse().unwrap();
         assert_eq!(client_ip(&headers, Some(peer)), "203.0.113.7");
+    }
+
+    #[test]
+    fn client_ip_falls_back_to_peer() {
+        let headers = HeaderMap::new();
+        let peer: SocketAddr = "10.0.0.9:5000".parse().unwrap();
+        assert_eq!(client_ip(&headers, Some(peer)), "10.0.0.9");
 
         let mut blank = HeaderMap::new();
         blank.insert(
