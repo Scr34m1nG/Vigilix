@@ -1,0 +1,43 @@
+export function fmtMs(ms: number | null): string {
+	if (ms === null || ms === undefined) return '—';
+	if (ms >= 10_000) return `${(ms / 1000).toFixed(1)} s`;
+	return `${Math.round(ms)} ms`;
+}
+
+export function fmtPct(pct: number | null): string {
+	if (pct === null || pct === undefined) return '—';
+	return `${pct.toFixed(pct >= 99.95 ? 0 : 2)}%`;
+}
+
+export function fmtTs(ts: number): string {
+	return new Date(ts * 1000).toLocaleString(undefined, {
+		year: 'numeric',
+		month: 'short',
+		day: '2-digit',
+		hour: '2-digit',
+		minute: '2-digit'
+	});
+}
+
+export function fmtCount(n: number): string {
+	if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+	if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+	return String(n);
+}
+
+export function sparklinePoints(values: number[], width: number, height: number, pad = 2): string {
+	const n = values.length;
+	if (n === 0) return '';
+	if (n === 1) return `${pad},${height - pad}`;
+	const max = Math.max(...values);
+	const min = Math.min(...values);
+	const span = max - min || 1;
+	const stepX = (width - pad * 2) / (n - 1);
+	return values
+		.map((v, i) => {
+			const x = pad + i * stepX;
+			const y = max === min ? height - pad : pad + (1 - (v - min) / span) * (height - pad * 2);
+			return `${x.toFixed(1)},${y.toFixed(1)}`;
+		})
+		.join(' ');
+}
