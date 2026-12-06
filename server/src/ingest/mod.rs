@@ -76,17 +76,8 @@ async fn run_cycle(client: &CoolifyClient, db: &Db, access_log: Option<&std::pat
 
     if let Some(path) = access_log {
         match accesslog::ingest_file(db, path, &enabled_apps(db)) {
-            Ok(summary) => tracing::info!(ingested = summary.ingested, unparsed = summary.unparsed, "access log ingested"),
-            Err(err) => {
-                let parent = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
-                let listing = std::fs::read_dir(&parent)
-                    .map(|entries| entries.filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().to_string())).collect::<Vec<_>>().join(","))
-                    .unwrap_or_else(|e| format!("<unreadable: {e}>"));
-                let mounts = std::fs::read_to_string("/proc/self/mountinfo")
-                    .map(|text| text.lines().filter(|line| line.contains("traefik-logs")).map(str::to_owned).collect::<Vec<_>>().join(" | "))
-                    .unwrap_or_else(|e| format!("<unreadable: {e}>"));
-                tracing::warn!(error = %err, dir = %parent, dir_entries = %listing, mountinfo = %mounts, "access log read failed");
-            }
+            Ok(summary) => tracing::debug!(ingested = summary.ingested, unparsed = summary.unparsed, "access log ingested"),
+            Err(err) => tracing::warn!(error = %err, path = %path.display(), "access log read failed"),
         }
     }
 

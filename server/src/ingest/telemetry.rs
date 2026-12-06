@@ -5,7 +5,6 @@ use crate::db::Db;
 const SECONDS_PER_DAY: i64 = 86_400;
 pub const AGGREGATE_DAYS: u32 = 2;
 
-// avg_response_ms is always NULL: request_logs has no per-request latency column.
 pub fn aggregate_recent_days(db: &Db, now: i64, days: u32) -> rusqlite::Result<()> {
     let today_start = now - now.rem_euclid(SECONDS_PER_DAY);
     for offset in 0..days as i64 {
@@ -20,7 +19,7 @@ pub fn aggregate_recent_days(db: &Db, now: i64, days: u32) -> rusqlite::Result<(
                         COUNT(DISTINCT CASE
                             WHEN ip IS NOT NULL AND ip != ''
                             THEN ip || '|' || COALESCE(user_agent, '') END),
-                        NULL
+                        CAST(ROUND(AVG(response_ms)) AS INTEGER)
                  FROM request_logs
                  WHERE ts >= ?1 AND ts < ?2
                  GROUP BY app_id, strftime('%Y-%m-%d', ts, 'unixepoch')
@@ -62,13 +61,13 @@ mod tests {
         let now = 1_796_532_000; // 2026-12-06T12:00:00Z
         db.with(|conn| {
             conn.execute_batch(
-                "INSERT INTO request_logs (app_id, ts, method, path, status, ip, user_agent) VALUES
-                 ('a1', 1796532100, 'GET', '/a', 200, '1.1.1.1', 'ua-a'),
-                 ('a1', 1796532101, 'GET', '/b', 404, '1.1.1.1', 'ua-a'),
-                 ('a1', 1796532102, 'GET', '/c', 500, '2.2.2.2', 'ua-b'),
-                 ('a1', 1796532103, 'GET', '/d', NULL, NULL, 'ua-c'),
-                 ('a1', 1796532104, 'GET', '/e', 200, '3.3.3.3', NULL),
-                 ('a2', 1796532105, 'GET', '/f', 200, '1.1.1.1', 'ua-a');",
+                "INSERT INTO request_logs (app_id, ts, method, path, status, ip, user_agent, response_ms) VALUES
+                 ('a1', 1796532100, 'GET', '/a', 200, '1.1.1.1', 'ua-a', 100),
+                 ('a1', 1796532101, 'GET', '/b', 404, '1.1.1.1', 'ua-a', 50),
+                 ('a1', 1796532102, 'GET', '/c', 500, '2.2.2.2', 'ua-b', NULL),
+                 ('a1', 1796532103, 'GET', '/d', NULL, NULL, 'ua-c', NULL),
+                 ('a1', 1796532104, 'GET', '/e', 200, '3.3.3.3', NULL, 300),
+                 ('a2', 1796532105, 'GET', '/f', 200, '1.1.1.1', 'ua-a', NULL);",
             )
         })
         .unwrap();
@@ -93,7 +92,7 @@ mod tests {
         assert_eq!(
             rows,
             vec![
-                ("a1".into(), 5, 2, 3, None), // 1.1.1.1|ua-a, 2.2.2.2|ua-b, 3.3.3.3|
+                ("a1".into(), 5, 2, 3, Some(150)), // 1.1.1.1|ua-a, 2.2.2.2|ua-b, 3.3.3.3|
                 ("a2".into(), 1, 0, 1, None),
             ]
         );

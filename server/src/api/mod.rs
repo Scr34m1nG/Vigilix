@@ -16,6 +16,7 @@ use crate::auth::AuthBackend;
 
 const LOGS_PAGE_SIZE: i64 = 50;
 const DAY_SECS: i64 = 24 * 60 * 60;
+const MAX_QUERY_BYTES: usize = 100_000;
 
 #[derive(Debug, Serialize)]
 struct OverviewApp {
@@ -53,6 +54,7 @@ struct LogEntry {
     status: Option<i64>,
     ip: Option<String>,
     user_agent: Option<String>,
+    response_ms: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -151,6 +153,7 @@ pub fn router() -> Router<AuthBackend> {
         .route("/api/apps/:id/toggle", post(toggle))
         .route("/api/apps/:id/logs", get(logs))
         .route("/api/query", post(query))
+        .layer(axum::middleware::from_fn(crate::auth::security_headers))
 }
 
 async fn overview(State(backend): State<AuthBackend>) -> Result<Json<Vec<OverviewApp>>, ApiError> {
@@ -207,8 +210,8 @@ fn overview_apps(conn: &Connection, now: i64, today: Date) -> rusqlite::Result<V
         let response_ms = latest.as_ref().and_then(|(_, ms)| *ms);
 
         let mut uptime = |since: i64| -> rusqlite::Result<Option<f64>> {
-            let (total, ok): (i64, i64) = window_stmt
-                .query_row(params![&id, since], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let (total, ok): (i64, i64) =
+                window_stmt.query_row(params![&id, since], |row| Ok((row.get(0)?, row.get(1)?)))?;
             Ok((total > 0).then(|| 100.0 * ok as f64 / total as f64))
         };
         let uptime_24h = uptime(now - DAY_SECS)?;
@@ -258,7 +261,9 @@ async fn toggle(
 ) -> Result<Json<ToggleResponse>, ApiError> {
     let enabled = backend.db.with(|conn| toggle_app(conn, &id))?;
     match enabled {
-        Some(value) => Ok(Json(ToggleResponse { enabled: value != 0 })),
+        Some(value) => Ok(Json(ToggleResponse {
+            enabled: value != 0,
+        })),
         None => Err(ApiError(StatusCode::NOT_FOUND, "app not found".into())),
     }
 }
@@ -387,7 +392,7 @@ fn logs_page(conn: &Connection, app_id: &str, query: &LogQuery) -> rusqlite::Res
     let offset = (query.page - 1).saturating_mul(LOGS_PAGE_SIZE);
     let entries: Vec<LogEntry> = conn
         .prepare(&format!(
-            "SELECT ts, method, path, status, ip, user_agent FROM request_logs
+            "SELECT ts, method, path, status, ip, user_agent, response_ms FROM request_logs
              WHERE {where_clause} ORDER BY ts DESC, id DESC LIMIT {LOGS_PAGE_SIZE} OFFSET {offset}"
         ))?
         .query_map(params_from_iter(values.iter()), |row| {
@@ -398,6 +403,7 @@ fn logs_page(conn: &Connection, app_id: &str, query: &LogQuery) -> rusqlite::Res
                 status: row.get(3)?,
                 ip: row.get(4)?,
                 user_agent: row.get(5)?,
+                response_ms: row.get(6)?,
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
@@ -410,7 +416,10 @@ fn logs_page(conn: &Connection, app_id: &str, query: &LogQuery) -> rusqlite::Res
     })
 }
 
-async fn query(State(backend): State<AuthBackend>, Json(request): Json<QueryRequest>) -> Result<Json<QueryResult>, ApiError> {
+async fn query(
+    State(backend): State<AuthBackend>,
+    Json(request): Json<QueryRequest>,
+) -> Result<Json<QueryResult>, ApiError> {
     let db_path = backend.db.path().to_string();
     let sql = request.sql;
     let result = spawn_blocking(move || run_query(&db_path, &sql))
@@ -423,7 +432,14 @@ fn run_query(db_path: &str, sql: &str) -> Result<QueryResult, QueryError> {
     if sql.trim().is_empty() {
         return Err(QueryError::Bad("empty query".into()));
     }
+    if sql.len() > MAX_QUERY_BYTES {
+        return Err(QueryError::Bad(format!(
+            "query exceeds {MAX_QUERY_BYTES} bytes"
+        )));
+    }
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .map_err(|err| QueryError::Internal(err.to_string()))?;
+    conn.pragma_update(None, "query_only", true)
         .map_err(|err| QueryError::Internal(err.to_string()))?;
     let mut stmt = conn
         .prepare(sql)
@@ -462,9 +478,11 @@ fn run_query(db_path: &str, sql: &str) -> Result<QueryResult, QueryError> {
                 ValueRef::Integer(number) => Value::from(number),
                 ValueRef::Real(number) => Value::from(number),
                 ValueRef::Text(text) => Value::from(String::from_utf8_lossy(text).into_owned()),
-                ValueRef::Blob(bytes) => {
-                    bytes.iter().map(|&byte| Value::from(byte)).collect::<Vec<_>>().into()
-                }
+                ValueRef::Blob(bytes) => bytes
+                    .iter()
+                    .map(|&byte| Value::from(byte))
+                    .collect::<Vec<_>>()
+                    .into(),
             };
             values.push(value);
         }
@@ -507,7 +525,12 @@ mod tests {
         db.with(|conn| {
             conn.execute(
                 "INSERT INTO apps (id, name, url, enabled, created_at) VALUES (?1, ?2, ?3, ?4, 0)",
-                params![id, format!("App {id}"), format!("https://{id}.example.com"), enabled],
+                params![
+                    id,
+                    format!("App {id}"),
+                    format!("https://{id}.example.com"),
+                    enabled
+                ],
             )
             .unwrap();
         });
@@ -535,11 +558,24 @@ mod tests {
     }
 
     fn insert_log(db: &Db, ts: i64, method: &str, path: &str, status: i64, ip: &str, ua: &str) {
+        insert_log_with_response(db, ts, method, path, status, ip, ua, None);
+    }
+
+    fn insert_log_with_response(
+        db: &Db,
+        ts: i64,
+        method: &str,
+        path: &str,
+        status: i64,
+        ip: &str,
+        ua: &str,
+        response_ms: Option<i64>,
+    ) {
         db.with(|conn| {
             conn.execute(
-                "INSERT INTO request_logs (app_id, ts, method, path, status, ip, user_agent)
-                 VALUES ('a', ?1, ?2, ?3, ?4, ?5, ?6)",
-                params![ts, method, path, status, ip, ua],
+                "INSERT INTO request_logs (app_id, ts, method, path, status, ip, user_agent, response_ms)
+                 VALUES ('a', ?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![ts, method, path, status, ip, ua, response_ms],
             )
             .unwrap();
         });
@@ -600,7 +636,15 @@ mod tests {
         let db = test_db();
         insert_app(&db, "a", 1);
         for index in 0..55 {
-            insert_log(&db, 1_700_000_000 + index, "GET", &format!("/p{index}"), 200, "1.2.3.4", "ua");
+            insert_log(
+                &db,
+                1_700_000_000 + index,
+                "GET",
+                &format!("/p{index}"),
+                200,
+                "1.2.3.4",
+                "ua",
+            );
         }
 
         let query = parse_log_query(None, None, None, Some("2")).unwrap();
@@ -624,10 +668,21 @@ mod tests {
         insert_app(&db, "a", 1);
         let ts = 1_700_000_123i64;
         let midnight = ts - ts % DAY_SECS;
-        let day = OffsetDateTime::from_unix_timestamp(ts).unwrap().date().to_string();
+        let day = OffsetDateTime::from_unix_timestamp(ts)
+            .unwrap()
+            .date()
+            .to_string();
         insert_log(&db, ts, "GET", "/api/users", 200, "10.0.0.1", "Mozilla");
         insert_log(&db, ts + 100, "POST", "/api/users", 500, "10.0.0.2", "curl");
-        insert_log(&db, midnight - 100, "GET", "/health", 200, "10.0.0.3", "Mozilla");
+        insert_log(
+            &db,
+            midnight - 100,
+            "GET",
+            "/health",
+            200,
+            "10.0.0.3",
+            "Mozilla",
+        );
 
         let by_status = parse_log_query(None, Some("500"), None, None).unwrap();
         let page = db.with(|conn| logs_page(conn, "a", &by_status)).unwrap();
@@ -635,9 +690,17 @@ mod tests {
         assert_eq!(page.entries[0].status, Some(500));
 
         let by_q = parse_log_query(None, None, Some("users"), None).unwrap();
-        assert_eq!(db.with(|conn| logs_page(conn, "a", &by_q)).unwrap().total, 2);
+        assert_eq!(
+            db.with(|conn| logs_page(conn, "a", &by_q)).unwrap().total,
+            2
+        );
         let by_q_ci = parse_log_query(None, None, Some("USERS"), None).unwrap();
-        assert_eq!(db.with(|conn| logs_page(conn, "a", &by_q_ci)).unwrap().total, 2);
+        assert_eq!(
+            db.with(|conn| logs_page(conn, "a", &by_q_ci))
+                .unwrap()
+                .total,
+            2
+        );
 
         let by_from = parse_log_query(Some(&day), None, None, None).unwrap();
         let page = db.with(|conn| logs_page(conn, "a", &by_from)).unwrap();
@@ -645,7 +708,12 @@ mod tests {
         assert_eq!(page.entries[0].ts, ts + 100);
 
         let by_from_ts = parse_log_query(Some(&ts.to_string()), None, None, None).unwrap();
-        assert_eq!(db.with(|conn| logs_page(conn, "a", &by_from_ts)).unwrap().total, 2);
+        assert_eq!(
+            db.with(|conn| logs_page(conn, "a", &by_from_ts))
+                .unwrap()
+                .total,
+            2
+        );
 
         let unknown_app = db.with(|conn| logs_page(conn, "zz", &by_from)).unwrap();
         assert_eq!(unknown_app.total, 0);
@@ -657,6 +725,63 @@ mod tests {
     }
 
     #[test]
+    fn logs_return_response_ms_and_keep_nulls() {
+        let db = test_db();
+        insert_app(&db, "a", 1);
+        insert_log_with_response(
+            &db,
+            1_700_000_100,
+            "GET",
+            "/fast",
+            200,
+            "1.2.3.4",
+            "ua",
+            Some(42),
+        );
+        insert_log_with_response(
+            &db,
+            1_700_000_200,
+            "GET",
+            "/unknown",
+            200,
+            "1.2.3.4",
+            "ua",
+            None,
+        );
+
+        let query = parse_log_query(None, None, None, None).unwrap();
+        let page = db.with(|conn| logs_page(conn, "a", &query)).unwrap();
+        assert_eq!(page.total, 2);
+        assert_eq!(page.entries[0].path.as_deref(), Some("/unknown"));
+        assert_eq!(page.entries[0].response_ms, None);
+        assert_eq!(page.entries[1].path.as_deref(), Some("/fast"));
+        assert_eq!(page.entries[1].response_ms, Some(42));
+
+        let json = serde_json::to_value(&page.entries[1]).unwrap();
+        assert_eq!(json.get("response_ms"), Some(&Value::from(42)));
+        let json = serde_json::to_value(&page.entries[0]).unwrap();
+        assert_eq!(json.get("response_ms"), Some(&Value::Null));
+    }
+
+    #[test]
+    fn run_query_rejects_oversized_sql() {
+        let (db, path) = temp_db("toolong");
+        insert_app(&db, "a", 1);
+        let sql = format!("SELECT 1 -- {}", "x".repeat(MAX_QUERY_BYTES));
+        assert!(sql.len() > MAX_QUERY_BYTES);
+        match run_query(&path, &sql) {
+            Err(QueryError::Bad(message)) => assert!(message.contains("exceeds")),
+            other => panic!("unexpected result: {other:?}"),
+        }
+        let exact = format!(
+            "SELECT 1 -- {}",
+            "x".repeat(MAX_QUERY_BYTES - "SELECT 1 -- ".len())
+        );
+        assert_eq!(exact.len(), MAX_QUERY_BYTES);
+        assert!(run_query(&path, &exact).is_ok());
+    }
+
+    #[test]
     fn run_query_returns_columns_rows_and_count() {
         let (db, path) = temp_db("select");
         insert_app(&db, "a", 1);
@@ -665,7 +790,10 @@ mod tests {
         assert_eq!(result.row_count, 1);
         assert_eq!(
             result.rows,
-            vec![vec![Value::from("App a"), Value::from("https://a.example.com")]]
+            vec![vec![
+                Value::from("App a"),
+                Value::from("https://a.example.com")
+            ]]
         );
     }
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fmtCount, fmtMs, fmtPct, sparklinePoints } from './format';
+import { fmtCount, fmtMs, fmtPct, fmtTsShort, sparklinePoints } from './format';
 
 describe('fmtMs', () => {
 	it('renders null as em dash', () => {
@@ -32,6 +32,15 @@ describe('fmtCount', () => {
 	it('abbreviates thousands and millions', () => {
 		expect(fmtCount(4210)).toBe('4.2k');
 		expect(fmtCount(2_400_000)).toBe('2.4M');
+	});
+});
+
+describe('fmtTsShort', () => {
+	it('renders a compact zero-padded month-day and time', () => {
+		expect(fmtTsShort(new Date(2026, 0, 5, 9, 7).getTime() / 1000)).toBe('01-05 09:07');
+	});
+	it('stays compact at the end of a month', () => {
+		expect(fmtTsShort(new Date(2026, 11, 31, 23, 59).getTime() / 1000)).toBe('12-31 23:59');
 	});
 });
 

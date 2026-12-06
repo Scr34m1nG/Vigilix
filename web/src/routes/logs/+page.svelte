@@ -3,7 +3,7 @@
 	import { page } from '$app/state';
 	import { api, type LogsPage } from '$lib/api';
 	import { buildLogQuery } from '$lib/logs';
-	import { fmtTs } from '$lib/format';
+	import { fmtMs, fmtTsShort, fmtTs } from '$lib/format';
 
 	let apps = $state<{ id: string; name: string }[]>([]);
 	let selected = $state<string | null>(null);
@@ -109,12 +109,22 @@
 	</div>
 	<div class="tablewrap">
 		<table>
+			<colgroup>
+				<col style="width: 15%" />
+				<col style="width: 9%" />
+				<col style="width: 20%" />
+				<col style="width: 7%" />
+				<col style="width: 9%" />
+				<col style="width: 16%" />
+				<col style="width: 24%" />
+			</colgroup>
 			<thead>
 				<tr>
 					<th>Time</th>
 					<th>Method</th>
 					<th>Path</th>
 					<th>Status</th>
+					<th>Duration</th>
 					<th>IP</th>
 					<th>User agent</th>
 				</tr>
@@ -122,19 +132,20 @@
 			<tbody>
 				{#each logs.entries as entry, i (`${entry.ts}-${i}`)}
 					<tr>
-						<td class="mono">{fmtTs(entry.ts)}</td>
+						<td class="mono" title={fmtTs(entry.ts)}>{fmtTsShort(entry.ts)}</td>
 						<td class="mono">{entry.method ?? '—'}</td>
-						<td class="mono path">{entry.path ?? '—'}</td>
+						<td class="mono cell" title={entry.path ?? ''}>{entry.path ?? '—'}</td>
 						<td>
 							{#if entry.status !== null}
 								<span class="status {entry.status < 400 ? 'ok' : entry.status < 500 ? 'warn' : 'err'}">{entry.status}</span>
 							{:else}—{/if}
 						</td>
-						<td class="mono">{entry.ip ?? '—'}</td>
-						<td class="mono ua">{entry.user_agent ?? '—'}</td>
+						<td class="mono">{fmtMs(entry.response_ms)}</td>
+						<td class="mono cell" title={entry.ip ?? ''}>{entry.ip ?? '—'}</td>
+						<td class="mono cell ua" title={entry.user_agent ?? ''}>{entry.user_agent ?? '—'}</td>
 					</tr>
 				{:else}
-					<tr><td colspan="6" class="none">No requests match these filters.</td></tr>
+					<tr><td colspan="7" class="none">No requests match these filters.</td></tr>
 				{/each}
 			</tbody>
 		</table>
@@ -200,6 +211,8 @@
 	}
 	table {
 		width: 100%;
+		min-width: 52rem;
+		table-layout: fixed;
 		border-collapse: collapse;
 		font-size: 0.86rem;
 	}
@@ -225,16 +238,12 @@
 		font-size: 0.8rem;
 		white-space: nowrap;
 	}
-	.path {
-		max-width: 22rem;
-		overflow: hidden;
-		text-overflow: ellipsis;
-	}
-	.ua {
-		max-width: 18rem;
+	.cell {
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	.ua {
 		color: var(--muted);
 	}
 	.status.ok {

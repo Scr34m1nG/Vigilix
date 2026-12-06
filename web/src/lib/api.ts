@@ -20,6 +20,7 @@ export interface LogEntry {
 	status: number | null;
 	ip: string | null;
 	user_agent: string | null;
+	response_ms: number | null;
 }
 
 export interface LogsPage {

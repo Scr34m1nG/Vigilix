@@ -10,6 +10,7 @@ use crate::db::Db;
 use super::coolify::CoolifyClient;
 
 const LOG_LINES_PER_APP: u32 = 1000;
+pub const NANOS_PER_MILLI: i64 = 1_000_000;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct LogIngestSummary {
@@ -54,6 +55,7 @@ pub struct AccessLine {
     pub status: Option<i64>,
     pub ip: Option<String>,
     pub user_agent: Option<String>,
+    pub response_ms: Option<i64>,
 }
 
 pub async fn ingest_app_logs(
@@ -82,8 +84,8 @@ pub async fn ingest_app_logs(
         let tx = conn.unchecked_transaction()?;
         {
             let mut stmt = tx.prepare_cached(
-                "INSERT INTO request_logs (app_id, ts, method, path, status, ip, user_agent)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO request_logs (app_id, ts, method, path, status, ip, user_agent, response_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )?;
             for line in &parsed {
                 stmt.execute(params![
@@ -93,7 +95,8 @@ pub async fn ingest_app_logs(
                     line.path,
                     line.status,
                     line.ip,
-                    line.user_agent
+                    line.user_agent,
+                    line.response_ms
                 ])?;
             }
         }
@@ -170,6 +173,7 @@ pub fn parse_traefik_text(line: &str) -> Option<super::accesslog::ParsedEntry> {
             status,
             ip: Some(ip),
             user_agent: None,
+            response_ms: None,
         },
     })
 }
@@ -226,6 +230,7 @@ fn parse_text(rest: &str, docker_ts: Option<i64>) -> Option<AccessLine> {
         status,
         ip,
         user_agent,
+        response_ms: None,
     })
 }
 
@@ -268,6 +273,9 @@ fn parse_json(line: &str, ts: i64) -> Option<AccessLine> {
         "user_agent",
         "http_user_agent",
     ]);
+    let response_ms = pick(object, &["Duration", "duration"])
+        .and_then(|value| value.as_i64().or_else(|| value.as_str()?.parse().ok()))
+        .map(|nanos| nanos / NANOS_PER_MILLI);
     let has_request = method.is_some() || path.is_some() || status.is_some();
     has_request.then_some(AccessLine {
         ts,
@@ -276,6 +284,7 @@ fn parse_json(line: &str, ts: i64) -> Option<AccessLine> {
         status,
         ip,
         user_agent,
+        response_ms,
     })
 }
 
@@ -315,6 +324,7 @@ mod tests {
             status: Some(status),
             ip: Some(ip.into()),
             user_agent: Some(ua.into()),
+            response_ms: None,
         }
     }
 
@@ -347,6 +357,7 @@ mod tests {
                 status: Some(404),
                 ip: Some("203.0.113.7".into()),
                 user_agent: None,
+                response_ms: None,
             })
         );
     }
@@ -367,6 +378,14 @@ mod tests {
                 "curl/8.0"
             ))
         );
+    }
+
+    #[test]
+    fn parses_json_duration_as_milliseconds() {
+        let input = "2026-12-06T09:15:42.123456789Z {\"ClientAddr\":\"203.0.113.7:50123\",\
+                     \"DownstreamStatus\":200,\"RequestMethod\":\"GET\",\"RequestPath\":\"/x/y\",\
+                     \"Duration\":61809437}";
+        assert_eq!(parse_line(input).and_then(|line| line.response_ms), Some(61));
     }
 
     #[test]

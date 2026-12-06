@@ -93,7 +93,7 @@
 						</div>
 					{/if}
 					{#if app.last_error}
-						<p class="err">
+						<p class="err" class:stale={app.status === 'up'}>
 							<strong>{fmtTs(app.last_error.ts)}</strong>
 							{app.last_error.message}
 						</p>
@@ -245,6 +245,14 @@
 		font-family: var(--font-mono);
 		font-size: 0.75rem;
 		margin-right: 0.4rem;
+	}
+	.err.stale {
+		border-color: var(--border-soft);
+		background: transparent;
+		color: var(--faint);
+	}
+	.err.stale strong {
+		color: var(--faint);
 	}
 	.foot {
 		display: flex;

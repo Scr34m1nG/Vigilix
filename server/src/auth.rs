@@ -1,16 +1,48 @@
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
 use argon2::password_hash::{rand_core::OsRng, PasswordHasher, SaltString};
 use argon2::{Argon2, PasswordHash, PasswordVerifier};
 use async_trait::async_trait;
-use axum::{http::StatusCode, routing::post, Json, Router};
+use axum::extract::connect_info::ConnectInfo;
+use axum::extract::Request;
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use axum::{Json, Router};
 use axum_login::{AuthUser, AuthnBackend, UserId};
 use rusqlite::{params, OptionalExtension};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tower_sessions::session::{Id, Record};
-use tower_sessions::{SessionStore, session_store};
+use tower_sessions::{session_store, SessionStore};
 
 use crate::db::Db;
 
 pub const SESSION_TTL_SECS: i64 = 24 * 60 * 60;
+const LOGIN_MAX_ATTEMPTS: u32 = 5;
+const LOGIN_WINDOW: Duration = Duration::from_secs(15 * 60);
+const MAX_TRACKED_CLIENTS: usize = 4096;
+const FORWARDED_FOR_HEADER: &str = "x-forwarded-for";
+const UNKNOWN_CLIENT: &str = "unknown";
+// argon2id hash of a throwaway string, used only to spend the same CPU time when the user does
+// not exist, so login timing cannot reveal whether a username is valid.
+const DUMMY_HASH: &str = "$argon2id$v=19$m=19456,t=2,p=1$7hgH0BscEp8spBU3glCN7Q$rIsO4mkKCNm4BtA2uDuBl31vyHt/E8O8Uy6VuILgymE";
+const INVALID_CREDENTIALS: &str = "invalid credentials";
+const RATE_LIMITED: &str = "too many failed login attempts, try again later";
+const LOGIN_FAILED: &str = "login failed";
+const CONTENT_SECURITY_POLICY: &str = "default-src 'self'; script-src 'self' 'unsafe-inline'; \
+     style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; \
+     object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+
+const SECURITY_HEADERS: [(&str, &str); 4] = [
+    ("x-content-type-options", "nosniff"),
+    ("x-frame-options", "DENY"),
+    ("referrer-policy", "no-referrer"),
+    ("content-security-policy", CONTENT_SECURITY_POLICY),
+];
 
 const USERS_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS users (
@@ -56,13 +88,17 @@ pub struct Credentials {
 #[derive(Clone)]
 pub struct AuthBackend {
     pub db: Db,
+    pub limiter: LoginLimiter,
 }
 
 impl AuthBackend {
     pub fn new(db: Db) -> rusqlite::Result<Self> {
         let schema = USERS_SCHEMA.to_string() + SESSIONS_SCHEMA;
         db.with(|conn| conn.execute_batch(&schema))?;
-        Ok(Self { db })
+        Ok(Self {
+            db,
+            limiter: LoginLimiter::default(),
+        })
     }
 
     pub fn bootstrap_user(&self, username: &str, password: &str) -> Result<bool, AuthError> {
@@ -85,6 +121,98 @@ impl AuthBackend {
             Ok(true)
         })
     }
+}
+
+// shortcut: in-memory and per process — resets on restart and does not span instances; move to a
+// shared store (e.g. the sessions table) if Vigilix ever runs more than one replica.
+#[derive(Clone, Debug, Default)]
+pub struct LoginLimiter {
+    attempts: Arc<Mutex<HashMap<String, (u32, Instant)>>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateLimited;
+
+impl LoginLimiter {
+    pub fn check(&self, client: &str) -> Result<(), RateLimited> {
+        self.check_at(client, Instant::now())
+    }
+
+    pub fn record_failure(&self, client: &str) {
+        self.record_failure_at(client, Instant::now());
+    }
+
+    pub fn clear(&self, client: &str) {
+        self.attempts.lock().unwrap().remove(client);
+    }
+
+    fn check_at(&self, client: &str, now: Instant) -> Result<(), RateLimited> {
+        let mut attempts = self.attempts.lock().unwrap();
+        match attempts.get(client) {
+            Some((count, since)) if *count >= LOGIN_MAX_ATTEMPTS => {
+                if now.duration_since(*since) < LOGIN_WINDOW {
+                    Err(RateLimited)
+                } else {
+                    attempts.remove(client);
+                    Ok(())
+                }
+            }
+            Some((_, since)) if now.duration_since(*since) >= LOGIN_WINDOW => {
+                attempts.remove(client);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn record_failure_at(&self, client: &str, now: Instant) {
+        let mut attempts = self.attempts.lock().unwrap();
+        attempts.retain(|_, (_, since)| now.duration_since(*since) < LOGIN_WINDOW);
+        if attempts.len() >= MAX_TRACKED_CLIENTS && !attempts.contains_key(client) {
+            if let Some(oldest) = attempts
+                .iter()
+                .min_by_key(|(_, (_, since))| *since)
+                .map(|(key, _)| key.clone())
+            {
+                attempts.remove(&oldest);
+            }
+        }
+        let entry = attempts.entry(client.to_string()).or_insert((0, now));
+        if now.duration_since(entry.1) >= LOGIN_WINDOW {
+            *entry = (0, now);
+        }
+        entry.0 = entry.0.saturating_add(1);
+    }
+}
+
+// The closest hop wins: Traefik appends the real peer to any client-supplied X-Forwarded-For, so
+// the first entry is spoofable and rotating it would bypass the limiter. The last entry is the one
+// our own proxy wrote.
+fn client_ip(headers: &HeaderMap, peer: Option<SocketAddr>) -> String {
+    headers
+        .get(HeaderName::from_static(FORWARDED_FOR_HEADER))
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.rsplit(',').next())
+        .map(str::trim)
+        .filter(|last| !last.is_empty())
+        .map(str::to_string)
+        .or_else(|| peer.map(|addr| addr.ip().to_string()))
+        .unwrap_or_else(|| UNKNOWN_CLIENT.to_string())
+}
+
+fn dummy_hash() -> &'static str {
+    DUMMY_HASH
+}
+
+pub async fn security_headers(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    for (name, value) in SECURITY_HEADERS {
+        response.headers_mut().insert(
+            HeaderName::from_static(name),
+            HeaderValue::from_static(value),
+        );
+    }
+    response
 }
 
 #[derive(Debug)]
@@ -123,13 +251,24 @@ fn hash_password(password: &str) -> Result<String, AuthError> {
         .to_string())
 }
 
+fn verify_password(password: &str, hash: &str) -> bool {
+    PasswordHash::new(hash).is_ok_and(|parsed| {
+        Argon2::default()
+            .verify_password(password.as_bytes(), &parsed)
+            .is_ok()
+    })
+}
+
 #[async_trait]
 impl AuthnBackend for AuthBackend {
     type User = User;
     type Credentials = Credentials;
     type Error = AuthError;
 
-    async fn authenticate(&self, creds: Self::Credentials) -> Result<Option<Self::User>, Self::Error> {
+    async fn authenticate(
+        &self,
+        creds: Self::Credentials,
+    ) -> Result<Option<Self::User>, Self::Error> {
         let user: Option<User> = self.db.with(|conn| {
             conn.query_row(
                 "SELECT id, username, password_hash FROM users WHERE username = ?1",
@@ -146,12 +285,12 @@ impl AuthnBackend for AuthBackend {
         })?;
 
         match user {
-            None => Ok(None),
+            None => {
+                verify_password(&creds.password, dummy_hash());
+                Ok(None)
+            }
             Some(user) => {
-                let parsed = PasswordHash::new(&user.password_hash)?;
-                let valid = Argon2::default()
-                    .verify_password(creds.password.as_bytes(), &parsed)
-                    .is_ok();
+                let valid = verify_password(&creds.password, &user.password_hash);
                 Ok(valid.then_some(user))
             }
         }
@@ -272,17 +411,69 @@ pub struct LoginRequest {
     pub password: String,
 }
 
-async fn login(mut auth_session: AuthSession, Json(request): Json<LoginRequest>) -> StatusCode {
+#[derive(Serialize)]
+struct LoginError {
+    error: &'static str,
+}
+
+async fn login(
+    mut auth_session: AuthSession,
+    connect_info: Option<ConnectInfo<SocketAddr>>,
+    headers: HeaderMap,
+    Json(request): Json<LoginRequest>,
+) -> Response {
+    let limiter = auth_session.backend.limiter.clone();
+    let client = client_ip(&headers, connect_info.map(|ConnectInfo(addr)| addr));
+
+    if limiter.check(&client).is_err() {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(LoginError {
+                error: RATE_LIMITED,
+            }),
+        )
+            .into_response();
+    }
+
     let credentials = Credentials {
         username: request.username,
         password: request.password,
     };
     match auth_session.authenticate(credentials).await {
         Ok(Some(user)) => {
-            auth_session.login(&user).await.ok();
-            StatusCode::OK
+            if auth_session.login(&user).await.is_ok() {
+                limiter.clear(&client);
+                return StatusCode::OK.into_response();
+            }
+            tracing::error!("session login failed");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(LoginError {
+                    error: LOGIN_FAILED,
+                }),
+            )
+                .into_response()
         }
-        _ => StatusCode::UNAUTHORIZED,
+        Ok(None) => {
+            limiter.record_failure(&client);
+            (
+                StatusCode::UNAUTHORIZED,
+                Json(LoginError {
+                    error: INVALID_CREDENTIALS,
+                }),
+            )
+                .into_response()
+        }
+        Err(err) => {
+            tracing::error!(error = %err, "authentication backend error");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(LoginError {
+                    error: LOGIN_FAILED,
+                }),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -295,6 +486,7 @@ pub fn router() -> Router<AuthBackend> {
     Router::new()
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
+        .layer(axum::middleware::from_fn(security_headers))
 }
 
 #[cfg(test)]
@@ -380,5 +572,89 @@ mod tests {
         assert!(store.load(&record.id).await.unwrap().is_none());
 
         store.delete(&Id(99)).await.unwrap();
+    }
+
+    #[test]
+    fn login_limiter_blocks_after_max_attempts() {
+        let limiter = LoginLimiter::default();
+        let start = Instant::now();
+        for _ in 0..LOGIN_MAX_ATTEMPTS {
+            assert_eq!(limiter.check_at("1.2.3.4", start), Ok(()));
+            limiter.record_failure_at("1.2.3.4", start);
+        }
+        assert_eq!(limiter.check_at("1.2.3.4", start), Err(RateLimited));
+        assert_eq!(limiter.check_at("5.6.7.8", start), Ok(()));
+    }
+
+    #[test]
+    fn login_limiter_clears_on_success() {
+        let limiter = LoginLimiter::default();
+        let start = Instant::now();
+        for _ in 0..LOGIN_MAX_ATTEMPTS {
+            limiter.record_failure_at("1.2.3.4", start);
+        }
+        assert_eq!(limiter.check_at("1.2.3.4", start), Err(RateLimited));
+        limiter.clear("1.2.3.4");
+        assert_eq!(limiter.check_at("1.2.3.4", start), Ok(()));
+    }
+
+    #[test]
+    fn login_limiter_window_expires() {
+        let limiter = LoginLimiter::default();
+        let start = Instant::now();
+        for _ in 0..LOGIN_MAX_ATTEMPTS {
+            limiter.record_failure_at("1.2.3.4", start);
+        }
+        let later = start + LOGIN_WINDOW - Duration::from_secs(1);
+        assert_eq!(limiter.check_at("1.2.3.4", later), Err(RateLimited));
+        let expired = start + LOGIN_WINDOW;
+        assert_eq!(limiter.check_at("1.2.3.4", expired), Ok(()));
+    }
+
+    #[test]
+    fn client_ip_uses_closest_proxy_hop() {
+        let mut headers = HeaderMap::new();
+        let peer: SocketAddr = "10.0.0.9:5000".parse().unwrap();
+        assert_eq!(client_ip(&headers, Some(peer)), "10.0.0.9");
+
+        headers.insert(
+            HeaderName::from_static(FORWARDED_FOR_HEADER),
+            HeaderValue::from_static("198.51.100.4"),
+        );
+        assert_eq!(client_ip(&headers, Some(peer)), "198.51.100.4");
+        assert_eq!(client_ip(&headers, None), "198.51.100.4");
+
+        // A spoofed prefix must not win over the hop our own proxy appended.
+        headers.insert(
+            HeaderName::from_static(FORWARDED_FOR_HEADER),
+            HeaderValue::from_static("1.1.1.1, 203.0.113.7"),
+        );
+        assert_eq!(client_ip(&headers, Some(peer)), "203.0.113.7");
+
+        let mut blank = HeaderMap::new();
+        blank.insert(
+            HeaderName::from_static(FORWARDED_FOR_HEADER),
+            HeaderValue::from_static("  "),
+        );
+        assert_eq!(client_ip(&blank, None), UNKNOWN_CLIENT);
+    }
+
+    #[test]
+    fn dummy_hash_rejects_any_password() {
+        assert!(PasswordHash::new(dummy_hash()).is_ok());
+        assert!(!verify_password("", dummy_hash()));
+        assert!(!verify_password("secret", dummy_hash()));
+    }
+
+    #[test]
+    fn csp_keeps_every_origin_first_party() {
+        assert!(CONTENT_SECURITY_POLICY.contains("default-src 'self'"));
+        assert!(CONTENT_SECURITY_POLICY.contains("frame-ancestors 'none'"));
+        assert!(!CONTENT_SECURITY_POLICY.contains("http:"));
+        assert!(!CONTENT_SECURITY_POLICY.contains("https:"));
+        for (name, value) in SECURITY_HEADERS {
+            assert!(HeaderName::from_static(name).as_str() == name);
+            assert!(HeaderValue::from_static(value).to_str().is_ok());
+        }
     }
 }

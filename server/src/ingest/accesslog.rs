@@ -7,10 +7,11 @@ use serde_json::Value;
 
 use crate::db::Db;
 
-use super::logs::AccessLine;
+use super::logs::{AccessLine, NANOS_PER_MILLI};
 
 const OFFSET_KEY: &str = "access_log_offset";
 const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
+pub const ROTATE_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Default, PartialEq)]
 pub struct AccessLogSummary {
@@ -25,6 +26,7 @@ pub fn ingest_file(db: &Db, path: &Path, apps: &[(String, String)]) -> std::io::
         offset = 0;
     }
     if size == offset {
+        rotate_if_oversized(db, path)?;
         return Ok(AccessLogSummary::default());
     }
 
@@ -39,7 +41,6 @@ pub fn ingest_file(db: &Db, path: &Path, apps: &[(String, String)]) -> std::io::
     let mut summary = AccessLogSummary::default();
     let mut inserted: Vec<(String, AccessLine)> = Vec::new();
     let mut line = String::new();
-    let mut sample: Option<String> = None;
     loop {
         line.clear();
         let read = reader.read_line(&mut line)?;
@@ -54,22 +55,24 @@ pub fn ingest_file(db: &Db, path: &Path, apps: &[(String, String)]) -> std::io::
                 }
                 None => summary.unparsed += 1,
             },
-            None => {
-                summary.unparsed += 1;
-                if sample.is_none() {
-                    sample = Some(trimmed_preview(&line));
-                }
-            }
+            None => summary.unparsed += 1,
         }
-    }
-
-    if let Some(sample) = sample {
-        tracing::info!(sample = %sample, "unparsed access log sample");
     }
 
     write_rows(db, &inserted)?;
     write_offset(db, size);
+    rotate_if_oversized(db, path)?;
     Ok(summary)
+}
+
+fn rotate_if_oversized(db: &Db, path: &Path) -> std::io::Result<()> {
+    if std::fs::metadata(path)?.len() <= ROTATE_THRESHOLD_BYTES {
+        return Ok(());
+    }
+    // shortcut: lines Traefik writes between the size check and truncation are lost
+    std::fs::OpenOptions::new().write(true).truncate(true).open(path)?;
+    write_offset(db, 0);
+    Ok(())
 }
 
 pub struct ParsedEntry {
@@ -123,6 +126,10 @@ pub fn parse_traefik_line(raw: &str) -> Option<ParsedEntry> {
         .get("RouterName")
         .and_then(|value| value.as_str())
         .map(str::to_owned);
+    let response_ms = object
+        .get("Duration")
+        .and_then(|value| value.as_i64().or_else(|| value.as_str()?.parse().ok()))
+        .map(|nanos| nanos / NANOS_PER_MILLI);
 
     if method.is_none() && path.is_none() && status.is_none() {
         return None;
@@ -138,12 +145,9 @@ pub fn parse_traefik_line(raw: &str) -> Option<ParsedEntry> {
             status,
             ip,
             user_agent,
+            response_ms,
         },
     })
-}
-
-fn trimmed_preview(line: &str) -> String {
-    line.trim().chars().take(300).collect()
 }
 
 fn parse_rfc3339(raw: &str) -> Option<i64> {
@@ -233,8 +237,8 @@ fn write_rows(db: &Db, rows: &[(String, AccessLine)]) -> std::io::Result<()> {
         let tx = conn.unchecked_transaction()?;
         {
             let mut stmt = tx.prepare_cached(
-                "INSERT INTO request_logs (app_id, ts, method, path, status, ip, user_agent)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO request_logs (app_id, ts, method, path, status, ip, user_agent, response_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )?;
             for (app_id, line) in rows {
                 stmt.execute(params![
@@ -244,7 +248,8 @@ fn write_rows(db: &Db, rows: &[(String, AccessLine)]) -> std::io::Result<()> {
                     line.path,
                     line.status,
                     line.ip,
-                    line.user_agent
+                    line.user_agent,
+                    line.response_ms
                 ])?;
             }
         }
@@ -289,6 +294,52 @@ mod tests {
     fn rejects_non_access_lines() {
         assert!(parse_traefik_line("plain message").is_none());
         assert!(parse_traefik_line(r#"{"Msg":"starting server"}"#).is_none());
+    }
+
+    #[test]
+    fn parses_duration_nanos_as_ms() {
+        let raw = r#"{"ClientAddr":"203.0.113.7:50123","RouterName":"web@docker","Request":{"Method":"GET","Path":"/artikel","Host":"jevbeez.hityo.cloud","UserAgent":"Mozilla/5.0","StatusCode":200},"StartUTC":"2026-12-06T11:00:00Z","Duration":61809437}"#;
+        assert_eq!(parse_traefik_line(raw).unwrap().line.response_ms, Some(61));
+    }
+
+    fn temp_log(name: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("vigilix-{name}-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    fn db() -> Db {
+        let db = Db::open(":memory:").unwrap();
+        db.migrate().unwrap();
+        db
+    }
+
+    #[test]
+    fn rotates_oversized_log_and_resets_offset() {
+        let db = db();
+        let path = temp_log("rotate");
+        File::create(&path).unwrap().set_len(ROTATE_THRESHOLD_BYTES + 1).unwrap();
+        write_offset(&db, 4096);
+
+        rotate_if_oversized(&db, &path).unwrap();
+
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        assert_eq!(read_offset(&db), 0);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn keeps_log_below_threshold() {
+        let db = db();
+        let path = temp_log("below");
+        File::create(&path).unwrap().set_len(ROTATE_THRESHOLD_BYTES).unwrap();
+        write_offset(&db, 4096);
+
+        rotate_if_oversized(&db, &path).unwrap();
+
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), ROTATE_THRESHOLD_BYTES);
+        assert_eq!(read_offset(&db), 4096);
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]

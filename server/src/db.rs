@@ -45,6 +45,8 @@ CREATE TABLE ingest_state (
   key   TEXT PRIMARY KEY,
   value INTEGER NOT NULL
 );
+"#, r#"
+ALTER TABLE request_logs ADD COLUMN response_ms INTEGER;
 "#];
 
 #[derive(Clone, Debug)]
@@ -122,6 +124,21 @@ mod tests {
         db.migrate().unwrap();
         let version: i64 = db.with(|conn| conn.query_row("PRAGMA user_version", [], |row| row.get(0))).unwrap();
         assert_eq!(version, MIGRATIONS.len() as i64);
+    }
+
+    #[test]
+    fn migration_adds_request_log_response_ms() {
+        let db = Db::open(":memory:").unwrap();
+        db.migrate().unwrap();
+        db.migrate().unwrap();
+        let columns: Vec<String> = db.with(|conn| {
+            let mut stmt = conn.prepare("PRAGMA table_info(request_logs)").unwrap();
+            stmt.query_map([], |row| row.get::<_, String>(1))
+                .unwrap()
+                .collect::<Result<_, _>>()
+        })
+        .unwrap();
+        assert_eq!(columns.iter().filter(|name| *name == "response_ms").count(), 1);
     }
 
     #[test]

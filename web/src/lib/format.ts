@@ -19,6 +19,12 @@ export function fmtTs(ts: number): string {
 	});
 }
 
+export function fmtTsShort(ts: number): string {
+	const d = new Date(ts * 1000);
+	const pad = (n: number) => String(n).padStart(2, '0');
+	return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 export function fmtCount(n: number): string {
 	if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
 	if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;

@@ -52,6 +52,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 .fallback(ServeFile::new(config.web_dir.join("index.html"))),
         )
         .layer(AuthManagerLayerBuilder::new(backend.clone(), session_layer).build())
+        .layer(axum::middleware::from_fn(auth::security_headers))
         .with_state(backend);
 
     let listener = tokio::net::TcpListener::bind(&config.bind_addr).await?;
