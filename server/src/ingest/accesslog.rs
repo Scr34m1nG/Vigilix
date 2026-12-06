@@ -39,6 +39,7 @@ pub fn ingest_file(db: &Db, path: &Path, apps: &[(String, String)]) -> std::io::
     let mut summary = AccessLogSummary::default();
     let mut inserted: Vec<(String, AccessLine)> = Vec::new();
     let mut line = String::new();
+    let mut sample: Option<String> = None;
     loop {
         line.clear();
         let read = reader.read_line(&mut line)?;
@@ -53,8 +54,17 @@ pub fn ingest_file(db: &Db, path: &Path, apps: &[(String, String)]) -> std::io::
                 }
                 None => summary.unparsed += 1,
             },
-            None => summary.unparsed += 1,
+            None => {
+                summary.unparsed += 1;
+                if sample.is_none() {
+                    sample = Some(trimmed_preview(&line));
+                }
+            }
         }
+    }
+
+    if let Some(sample) = sample {
+        tracing::info!(sample = %sample, "unparsed access log sample");
     }
 
     write_rows(db, &inserted)?;
@@ -128,6 +138,10 @@ pub fn parse_traefik_line(raw: &str) -> Option<ParsedEntry> {
             user_agent,
         },
     })
+}
+
+fn trimmed_preview(line: &str) -> String {
+    line.trim().chars().take(300).collect()
 }
 
 fn parse_rfc3339(raw: &str) -> Option<i64> {
