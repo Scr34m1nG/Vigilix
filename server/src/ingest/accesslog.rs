@@ -117,27 +117,7 @@ pub fn parse_traefik_line(raw: &str) -> Option<ParsedEntry> {
         .or_else(|| field("request_Host", "Host"))
         .and_then(|value| value.as_str())
         .map(str::to_owned);
-    let ip = field("request_CF-Connecting-IP", "CF-Connecting-IP")
-        .or_else(|| field("request_X-Real-IP", "X-Real-IP"))
-        .and_then(|value| value.as_str())
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned)
-        .or_else(|| {
-            field("request_X-Forwarded-For", "X-Forwarded-For")
-                .and_then(|value| value.as_str())
-                .and_then(|value| value.split(',').next())
-                .map(str::trim)
-                .filter(|first| !first.is_empty())
-                .map(str::to_owned)
-        })
-        .or_else(|| {
-            object
-                .get("ClientAddr")
-                .or_else(|| object.get("ClientHost"))
-                .and_then(|value| value.as_str())
-                .map(strip_port)
-        });
+    let ip = client_ip(object, nested);
     let domain = object
         .get("RouterName")
         .and_then(|value| value.as_str())
@@ -170,6 +150,38 @@ fn parse_rfc3339(raw: &str) -> Option<i64> {
     time::OffsetDateTime::parse(raw, &time::format_description::well_known::Rfc3339)
         .ok()
         .map(|value| value.unix_timestamp())
+}
+
+fn client_ip(object: &serde_json::Map<String, Value>, nested: Option<&serde_json::Map<String, Value>>) -> Option<String> {
+    const HEADER_KEYS: &[&str] = &["Cf-Connecting-Ip", "CF-Connecting-IP", "X-Real-IP"];
+    let header = |name: &str| {
+        object
+            .get(&format!("request_{name}"))
+            .or_else(|| object.get(name))
+            .or_else(|| nested.and_then(|request| request.get(name)))
+            .and_then(|value| value.as_str())
+    };
+
+    HEADER_KEYS
+        .iter()
+        .find_map(|key| header(key))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .or_else(|| {
+            header("X-Forwarded-For")
+                .and_then(|value| value.split(',').next())
+                .map(str::trim)
+                .filter(|first| !first.is_empty())
+                .map(str::to_owned)
+        })
+        .or_else(|| {
+            object
+                .get("ClientAddr")
+                .or_else(|| object.get("ClientHost"))
+                .and_then(|value| value.as_str())
+                .map(strip_port)
+        })
 }
 
 fn strip_port(addr: &str) -> String {
@@ -284,7 +296,7 @@ mod tests {
 
     #[test]
     fn prefers_forwarded_client_over_edge_address() {
-        let raw = r#"{"ClientAddr":"172.70.1.1:1234","DownstreamStatus":200,"RequestMethod":"GET","RequestPath":"/","RequestHost":"vigilix.hityo.cloud","request_X-Forwarded-For":"203.0.113.7, 172.70.1.1","StartUTC":"2026-12-06T12:19:00Z"}"#;
+        let raw = r#"{"ClientAddr":"172.70.1.1:1234","DownstreamStatus":200,"RequestMethod":"GET","RequestPath":"/","RequestHost":"vigilix.hityo.cloud","request_Cf-Connecting-Ip":"203.0.113.7","request_X-Forwarded-For":"203.0.113.7, 172.70.1.1","StartUTC":"2026-12-06T12:19:00Z"}"#;
         let parsed = parse_traefik_line(raw).unwrap();
         assert_eq!(parsed.line.ip.as_deref(), Some("203.0.113.7"));
     }
