@@ -65,6 +65,39 @@ ALTER TABLE request_logs ADD COLUMN browser TEXT;
 ALTER TABLE request_logs ADD COLUMN os TEXT;
 "#, r#"
 ALTER TABLE request_logs ADD COLUMN is_login INTEGER NOT NULL DEFAULT 0;
+"#, r#"
+UPDATE request_logs
+   SET is_bot = 1, device = 'bot'
+ WHERE is_bot = 0
+   AND user_agent IS NOT NULL
+   AND (
+     LOWER(user_agent) LIKE '%bot%'
+     OR LOWER(user_agent) LIKE '%crawler%'
+     OR LOWER(user_agent) LIKE '%spider%'
+     OR LOWER(user_agent) LIKE '%scanner%'
+     OR LOWER(user_agent) LIKE '%scan/%'
+     OR LOWER(user_agent) LIKE '%curl/%'
+     OR LOWER(user_agent) LIKE '%wget/%'
+     OR LOWER(user_agent) LIKE '%python-requests%'
+     OR LOWER(user_agent) LIKE '%python-urllib%'
+     OR LOWER(user_agent) LIKE '%python-httpx%'
+     OR LOWER(user_agent) LIKE '%httpx/%'
+     OR LOWER(user_agent) LIKE '%aiohttp%'
+     OR LOWER(user_agent) LIKE '%go-http-client%'
+     OR LOWER(user_agent) LIKE '%java/%'
+     OR LOWER(user_agent) LIKE '%okhttp%'
+     OR LOWER(user_agent) LIKE '%axios%'
+     OR LOWER(user_agent) LIKE '%node-fetch%'
+     OR LOWER(user_agent) LIKE '%undici%'
+     OR LOWER(user_agent) LIKE '%libwww%'
+     OR LOWER(user_agent) LIKE '%httpclient%'
+     OR LOWER(user_agent) LIKE '%nmap%'
+     OR LOWER(user_agent) LIKE '%zgrab%'
+     OR LOWER(user_agent) LIKE '%masscan%'
+     OR LOWER(user_agent) LIKE '%nuclei%'
+     OR LOWER(user_agent) LIKE '%sqlmap%'
+     OR LOWER(user_agent) LIKE '%nikto%'
+   );
 "#];
 
 #[derive(Clone, Debug)]
