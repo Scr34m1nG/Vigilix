@@ -4,6 +4,8 @@ const BOT_TOKENS: &[&str] = &[
     "bot",
     "crawler",
     "spider",
+    "scanner",
+    "scan/",
     "slurp",
     "bingpreview",
     "facebookexternalhit",
@@ -18,13 +20,23 @@ const BOT_TOKENS: &[&str] = &[
     "wget/",
     "python-requests",
     "python-urllib",
+    "python-httpx",
+    "httpx/",
+    "aiohttp",
     "go-http-client",
     "java/",
     "okhttp",
     "axios",
     "node-fetch",
+    "undici",
     "libwww",
     "httpclient",
+    "nmap",
+    "zgrab",
+    "masscan",
+    "nuclei",
+    "sqlmap",
+    "nikto",
 ];
 
 const CRAWLER_TOKENS: &[&str] = &[
@@ -117,14 +129,12 @@ fn browser(lower: &str) -> &'static str {
         "chrome"
     } else if has(lower, &["firefox/", "fxios"]) {
         "firefox"
-    } else if lower.contains("safari/") && !lower.contains("chromium") {
-        "safari"
+    } else if lower.contains("python") {
+        "python"
     } else if lower.contains("curl/") {
         "curl"
     } else if lower.contains("wget/") {
         "wget"
-    } else if lower.contains("python") {
-        "python"
     } else if lower.contains("go-http") {
         "go-http"
     } else if lower.contains("java/") {
@@ -135,6 +145,8 @@ fn browser(lower: &str) -> &'static str {
         "axios"
     } else if lower.contains("node-fetch") {
         "node-fetch"
+    } else if lower.contains("safari/") && !lower.contains("chromium") {
+        "safari"
     } else {
         "other"
     }
@@ -209,6 +221,14 @@ mod tests {
         assert_eq!(parse(Some(opera)).browser, "opera");
         let samsung = "Mozilla/5.0 (Linux; Android 13; SM-X700) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/20.0 Chrome/106.0.0.0 Safari/537.36";
         assert_eq!(parse(Some(samsung)).browser, "samsung");
+    }
+
+    #[test]
+    fn httpx_and_scanner_are_bots() {
+        assert!(parse(Some("python-httpx/0.28.1")).is_bot);
+        assert!(parse(Some("TLM-Audit-Scanner/2.0")).is_bot);
+        assert!(parse(Some("nuclei")).is_bot);
+        assert_eq!(parse(Some("python-httpx/0.28.1")).browser, "python");
     }
 
     #[test]
