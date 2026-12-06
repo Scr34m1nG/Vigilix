@@ -5,6 +5,7 @@ use rusqlite::params;
 use crate::db::Db;
 
 const PROBE_TIMEOUT_SECS: u64 = 10;
+const PROBE_OK_STATUS: std::ops::Range<u16> = 200..400;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProbeOutcome {
@@ -13,8 +14,9 @@ pub struct ProbeOutcome {
     pub ok: bool,
 }
 
+// 3xx means the site answered; a canonical-URL or http->https redirect is not downtime.
 pub fn is_probe_ok(status_code: Option<u16>) -> bool {
-    matches!(status_code, Some(code) if (200..300).contains(&code))
+    matches!(status_code, Some(code) if PROBE_OK_STATUS.contains(&code))
 }
 
 pub async fn probe_and_record(
@@ -66,9 +68,22 @@ mod tests {
     fn two_hundreds_are_ok() {
         assert!(is_probe_ok(Some(200)));
         assert!(is_probe_ok(Some(299)));
-        assert!(!is_probe_ok(Some(301)));
         assert!(!is_probe_ok(Some(404)));
         assert!(!is_probe_ok(Some(500)));
         assert!(!is_probe_ok(None));
+    }
+
+    #[test]
+    fn redirects_are_ok() {
+        for code in [301, 302, 303, 307, 308] {
+            assert!(is_probe_ok(Some(code)), "{code} should count as up");
+        }
+    }
+
+    #[test]
+    fn client_and_server_errors_are_down() {
+        for code in [400, 401, 403, 404, 429, 500, 502, 503] {
+            assert!(!is_probe_ok(Some(code)), "{code} should count as down");
+        }
     }
 }

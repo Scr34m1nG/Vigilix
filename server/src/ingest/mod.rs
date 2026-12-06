@@ -1,11 +1,11 @@
 // Owned by the ingest agent: Coolify client, prober, poller loop and retention live here.
 mod accesslog;
 mod coolify;
-mod logs;
 mod probe;
 mod retention;
 mod telemetry;
 
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::auth::AuthBackend;
@@ -14,15 +14,32 @@ use crate::db::Db;
 use coolify::CoolifyClient;
 
 const RETENTION_INTERVAL_SECS: u64 = 60 * 60;
+const COOLIFY_URL_VAR: &str = "VIGILIX_COOLIFY_URL";
+const COOLIFY_TOKEN_VAR: &str = "VIGILIX_COOLIFY_TOKEN";
 
-pub async fn run_poller(state: AuthBackend) {
-    let config = match Config::from_env() {
-        Ok(config) => config,
-        Err(err) => {
-            tracing::error!(error = %err, "poller disabled: configuration invalid");
-            return;
-        }
-    };
+// 0 means "no cycle has completed yet"; kept outside the DB so a hung loop is visible.
+static LAST_POLL_TS: AtomicI64 = AtomicI64::new(0);
+
+pub fn last_poll_ts() -> Option<i64> {
+    match LAST_POLL_TS.load(Ordering::Relaxed) {
+        0 => None,
+        ts => Some(ts),
+    }
+}
+
+pub async fn validate_coolify(config: &Config) -> Result<(), String> {
+    CoolifyClient::new(&config.coolify_url, &config.coolify_token)
+        .applications()
+        .await
+        .map(|_| ())
+        .map_err(|err| validation_message(&err.to_string()))
+}
+
+fn validation_message(err: &str) -> String {
+    format!("coolify unreachable or rejected the token; check {COOLIFY_URL_VAR} and {COOLIFY_TOKEN_VAR}: {err}")
+}
+
+pub async fn run_poller(state: AuthBackend, config: Config) {
     let client = CoolifyClient::new(&config.coolify_url, &config.coolify_token);
     let mut cycle = tokio::time::interval(Duration::from_secs(config.poll_interval_secs.max(1)));
     let mut retention =
@@ -68,10 +85,6 @@ async fn run_cycle(client: &CoolifyClient, db: &Db, access_log: Option<&std::pat
             }
             Err(err) => tracing::warn!(app_id, error = %err, "probe record failed"),
         }
-        match logs::ingest_app_logs(client, db, &app_id).await {
-            Ok(log_summary) => tracing::debug!(app_id, ingested = log_summary.ingested, skipped = log_summary.skipped, "logs ingested"),
-            Err(err) => tracing::warn!(app_id, error = %err, "log ingestion failed"),
-        }
     }
 
     if let Some(path) = access_log {
@@ -93,6 +106,8 @@ async fn run_cycle(client: &CoolifyClient, db: &Db, access_log: Option<&std::pat
         down = summary.down,
         "poll cycle complete"
     );
+
+    LAST_POLL_TS.store(now_secs(), Ordering::Relaxed);
 }
 
 fn enabled_apps(db: &Db) -> Vec<(String, String)> {
@@ -116,4 +131,17 @@ struct CycleSummary {
     apps: usize,
     probed: u64,
     down: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validation_message_names_both_coolify_vars() {
+        let message = validation_message("401 Unauthorized");
+        assert!(message.contains(COOLIFY_URL_VAR));
+        assert!(message.contains(COOLIFY_TOKEN_VAR));
+        assert!(message.contains("401 Unauthorized"));
+    }
 }

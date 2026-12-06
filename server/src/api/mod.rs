@@ -21,6 +21,9 @@ const VISITORS_PAGE_SIZE: i64 = 50;
 const VISITORS_DEFAULT_DAYS: i64 = 7;
 const VISITORS_MIN_DAYS: i64 = 1;
 const VISITORS_MAX_DAYS: i64 = 90;
+const NOT_FOUND_MESSAGE: &str = "not found";
+const HEALTH_OK: &str = "ok";
+const HEALTH_DEGRADED: &str = "degraded";
 
 #[derive(Debug, Serialize)]
 struct OverviewApp {
@@ -107,6 +110,13 @@ struct QueryResult {
 #[derive(Debug, Serialize)]
 struct ToggleResponse {
     enabled: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct HealthBody {
+    status: &'static str,
+    db: bool,
+    last_poll_age_secs: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -204,6 +214,52 @@ pub fn router() -> Router<AuthBackend> {
         .route("/api/query", post(query))
         .layer(axum::middleware::from_fn(crate::auth::security_headers))
 }
+
+/// Catches any `/api/*` path with no matching route so a typo cannot return the SPA index as 200.
+pub async fn not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(ErrorBody {
+            error: NOT_FOUND_MESSAGE.to_string(),
+        }),
+    )
+        .into_response()
+}
+
+pub async fn health(State(backend): State<AuthBackend>) -> Response {
+    let db_ts = backend.db.with(latest_probe_ts);
+    let age = match &db_ts {
+        // The in-memory cycle stamp covers a cycle that ran with nothing left to probe.
+        Ok(ts) => ts
+            .iter()
+            .copied()
+            .chain(crate::ingest::last_poll_ts())
+            .max()
+            .map(|newest| now_ts() - newest),
+        Err(_) => None,
+    };
+    let healthy = db_ts.is_ok();
+    let body = HealthBody {
+        status: if healthy { HEALTH_OK } else { HEALTH_DEGRADED },
+        db: healthy,
+        last_poll_age_secs: age,
+    };
+    let status = if healthy {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(body)).into_response()
+}
+
+fn latest_probe_ts(conn: &Connection) -> rusqlite::Result<Option<i64>> {
+    conn.query_row("SELECT MAX(ts) FROM probe_results", [], |row| row.get(0))
+}
+
+fn now_ts() -> i64 {
+    OffsetDateTime::now_utc().unix_timestamp()
+}
+
 
 async fn overview(State(backend): State<AuthBackend>) -> Result<Json<Vec<OverviewApp>>, ApiError> {
     let now = OffsetDateTime::now_utc();
@@ -1223,5 +1279,55 @@ mod tests {
         let page = db.with(|conn| visitors_page(conn, &q)).unwrap();
         assert_eq!(page.total, 1);
         assert_eq!(page.entries[0].ip, "2.2.2.2");
+    }
+
+    #[test]
+    fn latest_probe_ts_reports_newest_across_apps_and_none_when_empty() {
+        let db = test_db();
+        assert_eq!(db.with(latest_probe_ts).unwrap(), None);
+
+        insert_app(&db, "a", 1);
+        insert_app(&db, "b", 1);
+        insert_probe(&db, "a", NOW - 500, Some(200), Some(10), 1);
+        insert_probe(&db, "b", NOW - 100, Some(200), Some(10), 1);
+        insert_probe(&db, "a", NOW - 300, Some(200), Some(10), 1);
+
+        assert_eq!(db.with(latest_probe_ts).unwrap(), Some(NOW - 100));
+    }
+
+    #[test]
+    fn health_payload_reports_freshness_and_status() {
+        let body = HealthBody {
+            status: HEALTH_OK,
+            db: true,
+            last_poll_age_secs: Some(42),
+        };
+        let json = serde_json::to_value(&body).unwrap();
+        assert_eq!(json["status"], Value::from("ok"));
+        assert_eq!(json["db"], Value::from(true));
+        assert_eq!(json["last_poll_age_secs"], Value::from(42));
+
+        let body = HealthBody {
+            status: HEALTH_DEGRADED,
+            db: false,
+            last_poll_age_secs: None,
+        };
+        let json = serde_json::to_value(&body).unwrap();
+        assert_eq!(json["status"], Value::from("degraded"));
+        assert_eq!(json["db"], Value::from(false));
+        assert_eq!(json["last_poll_age_secs"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn unknown_api_route_is_json_404_not_the_spa() {
+        let response = not_found().await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok()),
+            Some("application/json")
+        );
     }
 }

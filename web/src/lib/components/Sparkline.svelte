@@ -14,7 +14,7 @@
 	{width}
 	{height}
 	role="img"
-	aria-label="7-day visitor trend"
+	aria-label="Visitors per calendar day, last 7 days"
 	preserveAspectRatio="none"
 >
 	<polyline points={sparklinePoints(values, width, height)} fill="none" stroke={color} stroke-width="1.5" />

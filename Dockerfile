@@ -32,10 +32,8 @@ RUN mkdir -p /data
 VOLUME /data
 EXPOSE 8080
 
-# Unauthenticated SPA index (the only route outside the login wall).
-# shortcut: probes 127.0.0.1 with the port from VIGILIX_BIND_ADDR, so a bind to a
-# specific non-loopback host would report unhealthy; default 0.0.0.0 is fine.
+# Probes /api/health so a hung poller or locked database reports unhealthy, not just a served file.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD curl -fsS "http://127.0.0.1:${VIGILIX_BIND_ADDR##*:}/" -o /dev/null || exit 1
+    CMD curl -fsS "http://127.0.0.1:${VIGILIX_BIND_ADDR##*:}/api/health" -o /dev/null || exit 1
 
 CMD ["/app/vigilix"]

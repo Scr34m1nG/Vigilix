@@ -35,13 +35,12 @@
 			apps = overview.map((a) => ({ id: a.id, name: a.name }));
 			const wanted = page.url.searchParams.get('app');
 			selected = wanted && apps.some((a) => a.id === wanted) ? wanted : (apps[0]?.id ?? null);
-			await loadLogs();
 		} catch {
 			error = 'Could not load the app list.';
 		}
 	}
 
-	async function loadLogs() {
+	async function refresh() {
 		if (!selected) return;
 		loading = true;
 		error = null;
@@ -83,7 +82,7 @@
 	function applyFilters() {
 		pageNo = 1;
 		if (selected) replaceState(`?app=${selected}`, {});
-		loadLogs();
+		refresh();
 	}
 
 	function pickApp(id: string) {
@@ -91,14 +90,14 @@
 		pageNo = 1;
 		logs = null;
 		replaceState(`?app=${id}`, {});
-		loadLogs();
+		refresh();
 	}
 
 	function go(delta: number) {
 		pageNo = Math.max(1, pageNo + delta);
 		const qs = buildLogQuery({ from, status, q, page: pageNo });
 		replaceState(`?app=${selected}${qs ? `&${qs.slice(1)}` : ''}`, {});
-		loadLogs();
+		refresh();
 	}
 
 	const pageCount = $derived(logs ? Math.max(1, Math.ceil(logs.total / (logs.page_size || PAGE_SIZE_FALLBACK))) : 1);
@@ -106,12 +105,12 @@
 		visitors ? Math.max(1, Math.ceil(visitors.total / (visitors.page_size || PAGE_SIZE_FALLBACK))) : 1
 	);
 
-	$effect(() => {
-		loadApps();
-	});
-
 	onMount(() => {
 		loadVisitors();
+		void (async () => {
+			await loadApps();
+			refresh();
+		})();
 	});
 </script>
 

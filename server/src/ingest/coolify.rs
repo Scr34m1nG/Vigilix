@@ -24,12 +24,6 @@ struct CoolifyApp {
     docker_compose_domains: Option<serde_json::Value>,
 }
 
-#[derive(Deserialize)]
-struct LogsResponse {
-    #[serde(default)]
-    logs: String,
-}
-
 pub struct CoolifyClient {
     http: reqwest::Client,
     base_url: String,
@@ -66,15 +60,6 @@ impl CoolifyClient {
     pub async fn applications(&self) -> reqwest::Result<Vec<RemoteApp>> {
         let apps: Vec<CoolifyApp> = self.get_json("/applications").await?;
         Ok(apps.into_iter().filter_map(remote_app).collect())
-    }
-
-    pub async fn application_logs(&self, uuid: &str, lines: u32) -> reqwest::Result<String> {
-        let response: LogsResponse = self
-            .get_json(&format!(
-                "/applications/{uuid}/logs?lines={lines}&show_timestamps=true"
-            ))
-            .await?;
-        Ok(response.logs)
     }
 }
 

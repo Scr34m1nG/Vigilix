@@ -3,35 +3,48 @@ use rusqlite::params;
 use crate::db::Db;
 
 const SECONDS_PER_DAY: i64 = 86_400;
-pub const AGGREGATE_DAYS: u32 = 2;
+const SECONDS_PER_HOUR: i64 = 3_600;
+const DAY_OFFSET_ENV: &str = "VIGILIX_DAY_OFFSET_HOURS";
+pub const AGGREGATE_DAYS: u32 = 7;
 
 pub fn aggregate_recent_days(db: &Db, now: i64, days: u32) -> rusqlite::Result<()> {
-    let today_start = now - now.rem_euclid(SECONDS_PER_DAY);
+    aggregate_with_offset(db, now, days, day_offset_hours())
+}
+
+// Read locally: config.rs does not own this knob yet, and the default must stay 0 (UTC).
+fn day_offset_hours() -> i64 {
+    std::env::var(DAY_OFFSET_ENV)
+        .ok()
+        .and_then(|raw| raw.trim().parse::<i64>().ok())
+        .unwrap_or(0)
+}
+
+fn aggregate_with_offset(db: &Db, now: i64, days: u32, offset_hours: i64) -> rusqlite::Result<()> {
+    let shift = offset_hours * SECONDS_PER_HOUR;
+    let today_start = now - (now + shift).rem_euclid(SECONDS_PER_DAY);
+    let day = format!("strftime('%Y-%m-%d', ts, 'unixepoch', '{offset_hours} hours')");
+    let sql = format!(
+        "INSERT INTO telemetry_daily (app_id, date, requests, errors, unique_visitors, avg_response_ms)
+         SELECT app_id,
+                {day},
+                COUNT(*),
+                COALESCE(SUM(status >= 400), 0),
+                COUNT(DISTINCT CASE
+                    WHEN ip IS NOT NULL AND ip != ''
+                    THEN ip || '|' || COALESCE(user_agent, '') END),
+                CAST(ROUND(AVG(response_ms)) AS INTEGER)
+         FROM request_logs
+         WHERE ts >= ?1 AND ts < ?2
+         GROUP BY app_id, {day}
+         ON CONFLICT(app_id, date) DO UPDATE SET
+           requests = excluded.requests,
+           errors = excluded.errors,
+           unique_visitors = excluded.unique_visitors,
+           avg_response_ms = excluded.avg_response_ms"
+    );
     for offset in 0..days as i64 {
         let start = today_start - offset * SECONDS_PER_DAY;
-        db.with(|conn| {
-            conn.execute(
-                "INSERT INTO telemetry_daily (app_id, date, requests, errors, unique_visitors, avg_response_ms)
-                 SELECT app_id,
-                        strftime('%Y-%m-%d', ts, 'unixepoch'),
-                        COUNT(*),
-                        COALESCE(SUM(status >= 400), 0),
-                        COUNT(DISTINCT CASE
-                            WHEN ip IS NOT NULL AND ip != ''
-                            THEN ip || '|' || COALESCE(user_agent, '') END),
-                        CAST(ROUND(AVG(response_ms)) AS INTEGER)
-                 FROM request_logs
-                 WHERE ts >= ?1 AND ts < ?2
-                 GROUP BY app_id, strftime('%Y-%m-%d', ts, 'unixepoch')
-                 ON CONFLICT(app_id, date) DO UPDATE SET
-                   requests = excluded.requests,
-                   errors = excluded.errors,
-                   unique_visitors = excluded.unique_visitors,
-                   avg_response_ms = excluded.avg_response_ms",
-                params![start, start + SECONDS_PER_DAY],
-            )?;
-            Ok::<(), rusqlite::Error>(())
-        })?;
+        db.with(|conn| conn.execute(&sql, params![start, start + SECONDS_PER_DAY]))?;
     }
     Ok(())
 }
@@ -54,6 +67,18 @@ mod tests {
         db
     }
 
+    fn dates(db: &Db) -> Vec<String> {
+        db.with(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT DISTINCT date FROM telemetry_daily ORDER BY date")
+                .unwrap();
+            stmt.query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        })
+    }
+
     #[test]
     fn aggregates_requests_errors_and_visitors() {
         let db = db();
@@ -72,7 +97,7 @@ mod tests {
         })
         .unwrap();
 
-        aggregate_recent_days(&db, now, AGGREGATE_DAYS).unwrap();
+        aggregate_with_offset(&db, now, AGGREGATE_DAYS, 0).unwrap();
 
         let rows: Vec<(String, i64, i64, i64, Option<i64>)> = db.with(|conn| {
             let mut stmt = conn
@@ -96,23 +121,14 @@ mod tests {
                 ("a2".into(), 1, 0, 1, None),
             ]
         );
-        let date: String = db
-            .with(|conn| {
-                conn.query_row(
-                    "SELECT date FROM telemetry_daily WHERE app_id = 'a1'",
-                    [],
-                    |row| row.get(0),
-                )
-            })
-            .unwrap();
-        assert_eq!(date, "2026-12-06");
+        assert_eq!(dates(&db), vec!["2026-12-06".to_string()]);
     }
 
     #[test]
     fn upsert_overwrites_same_day() {
         let db = db();
         let now = 1_796_532_000;
-        aggregate_recent_days(&db, now, 1).unwrap();
+        aggregate_with_offset(&db, now, 1, 0).unwrap();
         db.with(|conn| {
             conn.execute(
                 "INSERT INTO request_logs (app_id, ts, status) VALUES ('a1', 1796532100, 200)",
@@ -120,7 +136,7 @@ mod tests {
             )
         })
         .unwrap();
-        aggregate_recent_days(&db, now, 1).unwrap();
+        aggregate_with_offset(&db, now, 1, 0).unwrap();
         let requests: i64 = db
             .with(|conn| {
                 conn.query_row(
@@ -131,5 +147,40 @@ mod tests {
             })
             .unwrap();
         assert_eq!(requests, 1);
+    }
+
+    #[test]
+    fn aggregates_rows_five_days_old() {
+        let db = db();
+        let now = 1_796_532_000; // 2026-12-06T12:00:00Z
+        let five_days_ago = now - 5 * SECONDS_PER_DAY;
+        db.with(|conn| {
+            conn.execute(
+                "INSERT INTO request_logs (app_id, ts, status) VALUES ('a1', ?1, 200)",
+                params![five_days_ago],
+            )
+        })
+        .unwrap();
+
+        aggregate_with_offset(&db, now, AGGREGATE_DAYS, 0).unwrap();
+
+        assert_eq!(dates(&db), vec!["2026-12-01".to_string()]);
+    }
+
+    #[test]
+    fn positive_offset_moves_evening_utc_into_next_day() {
+        let db = db();
+        let now = 1_796_580_000; // 2026-12-06T18:00:00Z
+        db.with(|conn| {
+            conn.execute(
+                "INSERT INTO request_logs (app_id, ts, status) VALUES ('a1', ?1, 200)",
+                params![now],
+            )
+        })
+        .unwrap();
+
+        aggregate_with_offset(&db, now, AGGREGATE_DAYS, 7).unwrap();
+
+        assert_eq!(dates(&db), vec!["2026-12-07".to_string()]);
     }
 }

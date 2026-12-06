@@ -87,9 +87,12 @@
 						</div>
 					</dl>
 					{#if app.enabled}
-						<div class="spark">
+						<div
+							class="spark"
+							title="Each point is one calendar day, bucketed by the server's configured timezone. Log timestamps in the request log are shown in your local time."
+						>
 							<Sparkline values={app.visitors_7d} />
-							<span class="spark-label">visitors, last 7 days</span>
+							<span class="spark-label">visitors per calendar day · last 7 days</span>
 						</div>
 					{/if}
 					{#if app.last_error}

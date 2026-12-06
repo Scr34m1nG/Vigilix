@@ -49,6 +49,12 @@ CREATE TABLE ingest_state (
 ALTER TABLE request_logs ADD COLUMN response_ms INTEGER;
 "#, r#"
 ALTER TABLE request_logs ADD COLUMN country TEXT;
+"#, r#"
+CREATE INDEX IF NOT EXISTS idx_logs_ts ON request_logs(ts);
+CREATE INDEX IF NOT EXISTS idx_logs_app_ts ON request_logs(app_id, ts);
+"#, r#"
+PRAGMA auto_vacuum = INCREMENTAL;
+VACUUM;
 "#];
 
 #[derive(Clone, Debug)]
@@ -90,9 +96,16 @@ impl Db {
         let mut conn = self.conn.lock().unwrap();
         let version: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         for (index, sql) in MIGRATIONS.iter().enumerate().skip(version.max(0) as usize) {
+            let bump = format!("PRAGMA user_version = {}", index + 1);
+            // VACUUM converts an existing DB to incremental auto_vacuum and cannot run in a transaction.
+            if sql.to_ascii_uppercase().contains("VACUUM") {
+                conn.execute_batch(sql)?;
+                conn.execute_batch(&bump)?;
+                continue;
+            }
             let tx = conn.transaction()?;
             tx.execute_batch(sql)?;
-            tx.execute_batch(&format!("PRAGMA user_version = {}", index + 1))?;
+            tx.execute_batch(&bump)?;
             tx.commit()?;
         }
         Ok(())
@@ -156,6 +169,37 @@ mod tests {
         })
         .unwrap();
         assert_eq!(columns.iter().filter(|name| *name == "country").count(), 1);
+    }
+
+    #[test]
+    fn migration_creates_request_log_indexes() {
+        let db = Db::open(":memory:").unwrap();
+        db.migrate().unwrap();
+        let names: Vec<String> = db.with(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'request_logs'")
+                .unwrap();
+            stmt.query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+        })
+        .unwrap();
+        assert!(names.contains(&"idx_logs_ts".to_string()), "{names:?}");
+        assert!(names.contains(&"idx_logs_app_ts".to_string()), "{names:?}");
+    }
+
+    #[test]
+    fn migration_enables_incremental_auto_vacuum() {
+        let path = std::env::temp_dir().join(format!("vigilix-vacuum-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = Db::open(path.to_str().unwrap()).unwrap();
+        db.migrate().unwrap();
+        let mode: i64 = db.with(|conn| conn.query_row("PRAGMA auto_vacuum", [], |row| row.get(0))).unwrap();
+        assert_eq!(mode, 2, "existing DBs must be converted to incremental auto_vacuum");
+        drop(db);
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_file(path.with_extension("db-wal")).ok();
+        std::fs::remove_file(path.with_extension("db-shm")).ok();
     }
 
     #[test]

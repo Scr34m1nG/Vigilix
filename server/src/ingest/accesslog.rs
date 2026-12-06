@@ -2,16 +2,27 @@ use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::Path;
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 
 use crate::db::Db;
 
-use super::logs::{AccessLine, NANOS_PER_MILLI};
-
 const OFFSET_KEY: &str = "access_log_offset";
 const MAX_READ_BYTES: u64 = 8 * 1024 * 1024;
 pub const ROTATE_THRESHOLD_BYTES: u64 = 32 * 1024 * 1024;
+const NANOS_PER_MILLI: i64 = 1_000_000;
+
+#[derive(Debug, PartialEq)]
+pub struct AccessLine {
+    pub ts: i64,
+    pub method: Option<String>,
+    pub path: Option<String>,
+    pub status: Option<i64>,
+    pub ip: Option<String>,
+    pub user_agent: Option<String>,
+    pub response_ms: Option<i64>,
+    pub country: Option<String>,
+}
 
 #[derive(Debug, Default, PartialEq)]
 pub struct AccessLogSummary {
@@ -59,8 +70,7 @@ pub fn ingest_file(db: &Db, path: &Path, apps: &[(String, String)]) -> std::io::
         }
     }
 
-    write_rows(db, &inserted)?;
-    write_offset(db, size);
+    write_rows(db, &inserted, size)?;
     rotate_if_oversized(db, path)?;
     Ok(summary)
 }
@@ -71,8 +81,7 @@ fn rotate_if_oversized(db: &Db, path: &Path) -> std::io::Result<()> {
     }
     // shortcut: lines Traefik writes between the size check and truncation are lost
     std::fs::OpenOptions::new().write(true).truncate(true).open(path)?;
-    write_offset(db, 0);
-    Ok(())
+    write_offset(db, 0)
 }
 
 pub struct ParsedEntry {
@@ -84,7 +93,7 @@ pub struct ParsedEntry {
 pub fn parse_traefik_line(raw: &str) -> Option<ParsedEntry> {
     let trimmed = raw.trim();
     if !trimmed.starts_with('{') {
-        return super::logs::parse_traefik_text(trimmed);
+        return parse_traefik_text(trimmed);
     }
     let value: Value = serde_json::from_str(trimmed).ok()?;
     let object = value.as_object()?;
@@ -259,20 +268,83 @@ fn read_offset(db: &Db) -> u64 {
     .max(0) as u64
 }
 
-fn write_offset(db: &Db, offset: u64) {
-    let _ = db.with(|conn| {
-        conn.execute(
-            "INSERT INTO ingest_state (key, value) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![OFFSET_KEY, offset as i64],
-        )
-    });
+fn write_offset(db: &Db, offset: u64) -> std::io::Result<()> {
+    db.with(|conn| set_offset(conn, offset))
+        .map_err(|err| std::io::Error::other(err.to_string()))
 }
 
-fn write_rows(db: &Db, rows: &[(String, AccessLine)]) -> std::io::Result<()> {
-    if rows.is_empty() {
-        return Ok(());
+fn parse_traefik_text(line: &str) -> Option<ParsedEntry> {
+    let mut fields = line.split_whitespace();
+    let ip = fields.next()?.to_owned();
+    if ip == "-" || !ip.contains('.') && !ip.contains(':') {
+        return None;
     }
+    let rest = fields.collect::<Vec<_>>();
+    if rest.len() < 3 {
+        return None;
+    }
+    let ts = rest.iter().find_map(|field| apache_timestamp(field))?;
+    let request_index = rest.iter().position(|field| {
+        ["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH"]
+            .iter()
+            .any(|method| field.starts_with(method))
+    });
+    let mut method = None;
+    let mut path = None;
+    let mut status = None;
+    if let Some(index) = request_index {
+        let mut parts = rest[index].split_whitespace();
+        method = parts.next().map(str::to_owned);
+        path = parts.next().map(str::to_owned);
+        status = rest.get(index + 1).and_then(|value| value.parse::<i64>().ok());
+    }
+    if method.is_none() && path.is_none() {
+        return None;
+    }
+    Some(ParsedEntry {
+        host: None,
+        domain: None,
+        line: AccessLine {
+            ts,
+            method,
+            path,
+            status,
+            ip: Some(ip),
+            user_agent: None,
+            response_ms: None,
+            country: None,
+        },
+    })
+}
+
+fn apache_date_format() -> &'static [time::format_description::FormatItem<'static>] {
+    static FORMAT: std::sync::OnceLock<Vec<time::format_description::FormatItem<'static>>> =
+        std::sync::OnceLock::new();
+    FORMAT.get_or_init(|| {
+        time::format_description::parse_borrowed::<2>(
+            "[day]/[month repr:short]/[year]:[hour]:[minute]:[second] [offset_hour sign:mandatory][offset_minute]",
+        )
+        .expect("static apache date format")
+    })
+}
+
+fn apache_timestamp(raw: &str) -> Option<i64> {
+    time::OffsetDateTime::parse(raw, apache_date_format())
+        .ok()
+        .map(|ts| ts.unix_timestamp())
+}
+
+fn set_offset(conn: &Connection, offset: u64) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO ingest_state (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![OFFSET_KEY, offset as i64],
+    )?;
+    Ok(())
+}
+
+// Rows and offset commit atomically: a lost offset would re-read and duplicate inserted lines.
+fn write_rows(db: &Db, rows: &[(String, AccessLine)], offset: u64) -> std::io::Result<()> {
     db.with(|conn| {
         let tx = conn.unchecked_transaction()?;
         {
@@ -294,6 +366,7 @@ fn write_rows(db: &Db, rows: &[(String, AccessLine)]) -> std::io::Result<()> {
                 ])?;
             }
         }
+        set_offset(&tx, offset)?;
         tx.commit()
     })
     .map_err(|err| std::io::Error::other(err.to_string()))
@@ -397,12 +470,16 @@ mod tests {
         db
     }
 
+    fn count(db: &Db, sql: &str) -> i64 {
+        db.with(|conn| conn.query_row(sql, [], |row| row.get(0))).unwrap()
+    }
+
     #[test]
     fn rotates_oversized_log_and_resets_offset() {
         let db = db();
         let path = temp_log("rotate");
         File::create(&path).unwrap().set_len(ROTATE_THRESHOLD_BYTES + 1).unwrap();
-        write_offset(&db, 4096);
+        write_offset(&db, 4096).unwrap();
 
         rotate_if_oversized(&db, &path).unwrap();
 
@@ -416,7 +493,7 @@ mod tests {
         let db = db();
         let path = temp_log("below");
         File::create(&path).unwrap().set_len(ROTATE_THRESHOLD_BYTES).unwrap();
-        write_offset(&db, 4096);
+        write_offset(&db, 4096).unwrap();
 
         rotate_if_oversized(&db, &path).unwrap();
 
@@ -450,5 +527,57 @@ mod tests {
     fn normalizes_host_with_scheme_and_port() {
         assert_eq!(normalize_host("https://A.Example.com:443/x"), "a.example.com");
         assert_eq!(normalize_host("a.example.com"), "a.example.com");
+    }
+
+    #[test]
+    fn ingest_commits_rows_and_offset_together() {
+        let db = db();
+        db.with(|conn| {
+            conn.execute(
+                "INSERT INTO apps (id, name, url, enabled, created_at)
+                 VALUES ('a2', 'vigilix', 'https://vigilix.hityo.cloud', 1, 0)",
+                [],
+            )
+        })
+        .unwrap();
+        let apps = vec![(
+            "a2".to_string(),
+            "https://vigilix.hityo.cloud".to_string(),
+        )];
+        let path = temp_log("commit");
+        let content = format!("{FLAT_LINE}\n{FLAT_LINE}\n");
+        std::fs::write(&path, &content).unwrap();
+
+        let summary = ingest_file(&db, &path, &apps).unwrap();
+
+        assert_eq!(summary.ingested, 2);
+        assert_eq!(read_offset(&db), content.len() as u64);
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM request_logs"), 2);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn reingesting_same_file_does_not_duplicate_rows() {
+        let db = db();
+        db.with(|conn| {
+            conn.execute(
+                "INSERT INTO apps (id, name, url, enabled, created_at)
+                 VALUES ('a2', 'vigilix', 'https://vigilix.hityo.cloud', 1, 0)",
+                [],
+            )
+        })
+        .unwrap();
+        let apps = vec![(
+            "a2".to_string(),
+            "https://vigilix.hityo.cloud".to_string(),
+        )];
+        let path = temp_log("dupe");
+        std::fs::write(&path, format!("{FLAT_LINE}\n{JSON_LINE}\n")).unwrap();
+
+        ingest_file(&db, &path, &apps).unwrap();
+        ingest_file(&db, &path, &apps).unwrap();
+
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM request_logs"), 1);
+        std::fs::remove_file(&path).ok();
     }
 }

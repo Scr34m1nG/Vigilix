@@ -14,6 +14,25 @@ const TELEMETRY_POLICY: Policy = Policy {
     max_age_secs: 84 * SECONDS_PER_DAY,
     max_bytes: 10 * 1024 * 1024,
 };
+const LOG_COLUMNS: &[&str] = &[
+    "app_id",
+    "ts",
+    "method",
+    "path",
+    "status",
+    "ip",
+    "user_agent",
+    "response_ms",
+    "country",
+];
+const TELEMETRY_COLUMNS: &[&str] = &[
+    "app_id",
+    "date",
+    "requests",
+    "errors",
+    "unique_visitors",
+    "avg_response_ms",
+];
 
 #[derive(Clone, Copy)]
 pub struct Policy {
@@ -33,11 +52,7 @@ fn prune_request_logs(db: &Db, now: i64, policy: Policy) -> rusqlite::Result<()>
             params![now - policy.max_age_secs],
         )?;
         loop {
-            let (bytes, rows) = table_stats(
-                conn,
-                "request_logs",
-                &["app_id", "ts", "method", "path", "status", "ip", "user_agent"],
-            )?;
+            let (bytes, rows) = table_stats(conn, "request_logs", LOG_COLUMNS)?;
             if bytes <= policy.max_bytes {
                 break;
             }
@@ -72,18 +87,7 @@ fn prune_telemetry(db: &Db, now: i64, policy: Policy) -> rusqlite::Result<()> {
             params![now - policy.max_age_secs],
         )?;
         loop {
-            let (bytes, rows) = table_stats(
-                conn,
-                "telemetry_daily",
-                &[
-                    "app_id",
-                    "date",
-                    "requests",
-                    "errors",
-                    "unique_visitors",
-                    "avg_response_ms",
-                ],
-            )?;
+            let (bytes, rows) = table_stats(conn, "telemetry_daily", TELEMETRY_COLUMNS)?;
             if bytes <= policy.max_bytes {
                 break;
             }
@@ -206,14 +210,34 @@ mod tests {
             .unwrap();
         assert_eq!(oldest_ts, 1000 + 20 - remaining, "oldest-first deletion");
         let bytes: i64 = db.with(|conn| {
-            table_stats(
-                conn,
-                "request_logs",
-                &["app_id", "ts", "method", "path", "status", "ip", "user_agent"],
-            )
-            .map(|(bytes, _)| bytes)
+            table_stats(conn, "request_logs", LOG_COLUMNS).map(|(bytes, _)| bytes)
         }).unwrap();
         assert!(bytes <= 600);
+    }
+
+    #[test]
+    fn size_prune_accounts_for_response_ms_and_country() {
+        let db = db();
+        let policy = Policy {
+            max_age_secs: i64::MAX,
+            max_bytes: 1200,
+        };
+        for i in 0..20 {
+            db.with(|conn| {
+                conn.execute(
+                    "INSERT INTO request_logs (app_id, ts, method, path, status, ip, user_agent, response_ms, country)
+                     VALUES ('a1', ?1, 'GET', '/', 200, '1.1.1.1', ?2, 999999, 'ID')",
+                    params![1000 + i, "x".repeat(60)],
+                )
+            })
+            .unwrap();
+        }
+        prune_request_logs(&db, 1_000_000, policy).unwrap();
+        let bytes = db
+            .with(|conn| table_stats(conn, "request_logs", LOG_COLUMNS).map(|(bytes, _)| bytes))
+            .unwrap();
+        assert!(bytes <= policy.max_bytes, "measured {bytes} over budget");
+        assert!(count(&db, "SELECT COUNT(*) FROM request_logs") > 0);
     }
 
     #[test]
