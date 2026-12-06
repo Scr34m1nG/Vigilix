@@ -310,7 +310,7 @@
 
 	table {
 		width: 100%;
-		min-width: 46rem;
+		min-width: 58rem;
 		border-collapse: collapse;
 		table-layout: fixed;
 		font-size: 0.87rem;
@@ -354,6 +354,7 @@
 	.cell {
 		overflow: hidden;
 		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 
 	.dim {
