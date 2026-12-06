@@ -434,22 +434,15 @@ async fn login(
 ) -> Response {
     let limiter = auth_session.backend.limiter.clone();
     let client = client_ip(&headers, connect_info.map(|ConnectInfo(addr)| addr));
-
-    if limiter.check(&client).is_err() {
-        return (
-            StatusCode::TOO_MANY_REQUESTS,
-            Json(LoginError {
-                error: RATE_LIMITED,
-            }),
-        )
-            .into_response();
-    }
+    let limited = limiter.check(&client).is_err();
 
     let credentials = Credentials {
         username: request.username,
         password: request.password,
     };
     match auth_session.authenticate(credentials).await {
+        // Correct credentials always succeed. Otherwise an attacker could lock the owner out of
+        // their own dashboard with 5 failed attempts, and the only recovery is a container restart.
         Ok(Some(user)) => {
             if auth_session.login(&user).await.is_ok() {
                 limiter.clear(&client);
@@ -460,6 +453,16 @@ async fn login(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(LoginError {
                     error: LOGIN_FAILED,
+                }),
+            )
+                .into_response()
+        }
+        Ok(None) if limited => {
+            limiter.record_failure(&client);
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(LoginError {
+                    error: RATE_LIMITED,
                 }),
             )
                 .into_response()

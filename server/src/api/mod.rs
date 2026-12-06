@@ -21,6 +21,9 @@ const VISITORS_PAGE_SIZE: i64 = 50;
 const VISITORS_DEFAULT_DAYS: i64 = 7;
 const VISITORS_MIN_DAYS: i64 = 1;
 const VISITORS_MAX_DAYS: i64 = 90;
+const MAX_RESULT_ROWS: usize = 5_000;
+const MAX_RESULT_BYTES: usize = 4 * 1024 * 1024;
+const BLOB_PLACEHOLDER_LIMIT: usize = 256;
 const NOT_FOUND_MESSAGE: &str = "not found";
 const HEALTH_OK: &str = "ok";
 const HEALTH_DEGRADED: &str = "degraded";
@@ -105,6 +108,7 @@ struct QueryResult {
     columns: Vec<String>,
     rows: Vec<Vec<Value>>,
     row_count: i64,
+    truncated: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -762,6 +766,7 @@ fn run_query(db_path: &str, sql: &str) -> Result<QueryResult, QueryError> {
             columns,
             rows: Vec::new(),
             row_count: 0,
+            truncated: false,
         });
     }
 
@@ -769,10 +774,16 @@ fn run_query(db_path: &str, sql: &str) -> Result<QueryResult, QueryError> {
         .query([])
         .map_err(|err| QueryError::Bad(err.to_string()))?;
     let mut collected = Vec::new();
+    let mut approx_bytes = 0usize;
+    let mut truncated = false;
     while let Some(row) = rows
         .next()
         .map_err(|err| QueryError::Bad(err.to_string()))?
     {
+        if collected.len() >= MAX_RESULT_ROWS || approx_bytes >= MAX_RESULT_BYTES {
+            truncated = true;
+            break;
+        }
         let mut values = Vec::with_capacity(columns.len());
         for (index, _) in columns.iter().enumerate() {
             let value = match row
@@ -782,12 +793,24 @@ fn run_query(db_path: &str, sql: &str) -> Result<QueryResult, QueryError> {
                 ValueRef::Null => Value::Null,
                 ValueRef::Integer(number) => Value::from(number),
                 ValueRef::Real(number) => Value::from(number),
-                ValueRef::Text(text) => Value::from(String::from_utf8_lossy(text).into_owned()),
-                ValueRef::Blob(bytes) => bytes
-                    .iter()
-                    .map(|&byte| Value::from(byte))
-                    .collect::<Vec<_>>()
-                    .into(),
+                ValueRef::Text(text) => {
+                    approx_bytes = approx_bytes.saturating_add(text.len());
+                    Value::from(String::from_utf8_lossy(text).into_owned())
+                }
+                // Blobs serialised byte-per-number amplify a request ~3x; describe them instead.
+                ValueRef::Blob(bytes) => {
+                    if bytes.len() > BLOB_PLACEHOLDER_LIMIT {
+                        approx_bytes = approx_bytes.saturating_add(bytes.len());
+                        Value::from(format!("<blob {} bytes>", bytes.len()))
+                    } else {
+                        approx_bytes = approx_bytes.saturating_add(bytes.len());
+                        bytes
+                            .iter()
+                            .map(|&byte| Value::from(byte))
+                            .collect::<Vec<_>>()
+                            .into()
+                    }
+                }
             };
             values.push(value);
         }
@@ -798,6 +821,7 @@ fn run_query(db_path: &str, sql: &str) -> Result<QueryResult, QueryError> {
         columns,
         rows: collected,
         row_count,
+        truncated,
     })
 }
 
@@ -1111,6 +1135,45 @@ mod tests {
                 Value::from("https://a.example.com")
             ]]
         );
+    }
+
+    #[test]
+    fn run_query_truncates_oversized_results() {
+        let (_db, path) = temp_db("truncate");
+        let sql = format!(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM c WHERE x < {}) SELECT x FROM c",
+            MAX_RESULT_ROWS + 100
+        );
+        let result = run_query(&path, &sql).unwrap();
+        assert!(result.truncated, "expected truncation flag");
+        assert_eq!(result.rows.len(), MAX_RESULT_ROWS);
+        assert_eq!(result.row_count, MAX_RESULT_ROWS as i64);
+    }
+
+    #[test]
+    fn run_query_describes_large_blobs_instead_of_expanding_them() {
+        let (_db, path) = temp_db("blob");
+        let result = run_query(&path, "SELECT zeroblob(1000000) AS b").unwrap();
+        assert!(!result.truncated);
+        assert_eq!(result.rows, vec![vec![Value::from("<blob 1000000 bytes>")]]);
+    }
+
+    #[test]
+    fn run_query_keeps_small_blobs_as_bytes() {
+        let (_db, path) = temp_db("smallblob");
+        let result = run_query(&path, "SELECT zeroblob(3) AS b").unwrap();
+        assert_eq!(
+            result.rows,
+            vec![vec![Value::from(vec![0, 0, 0])]]
+        );
+    }
+
+    #[test]
+    fn run_query_does_not_flag_normal_result_as_truncated() {
+        let (db, path) = temp_db("notrunc");
+        insert_app(&db, "a", 1);
+        let result = run_query(&path, "SELECT name FROM apps").unwrap();
+        assert!(!result.truncated);
     }
 
     #[test]

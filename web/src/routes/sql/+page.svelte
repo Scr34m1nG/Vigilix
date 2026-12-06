@@ -60,7 +60,9 @@
 	<p class="query-error" role="alert">{error}</p>
 {:else if result}
 	<p class="meta">
-		{result.row_count} rows{elapsedMs !== null ? ` · ${Math.round(elapsedMs)} ms` : ''}
+		{result.row_count} rows{elapsedMs !== null ? ` · ${Math.round(elapsedMs)} ms` : ''}{result.truncated
+			? ' · truncated to the result limit'
+			: ''}
 	</p>
 	{#if result.rows.length === 0}
 		<p class="note">The query returned no rows.</p>

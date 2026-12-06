@@ -59,6 +59,7 @@ export interface QueryResult {
 	columns: string[];
 	rows: unknown[][];
 	row_count: number;
+	truncated: boolean;
 }
 
 export interface ApiError {
