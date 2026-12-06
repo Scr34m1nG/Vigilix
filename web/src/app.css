@@ -5,22 +5,39 @@
 @import '@fontsource/ibm-plex-mono/500.css';
 
 :root {
-	--bg: #10141b;
-	--surface: #171d28;
-	--raised: #1d2432;
-	--border: #2a3140;
-	--border-soft: #232a38;
-	--text: #d7dee9;
-	--muted: #8a94a6;
-	--faint: #5d6678;
+	--bg: #0a0e14;
+	--void: #070a0f;
 
-	--up: #46b881;
-	--down: #e26055;
-	--warn: #d9a54b;
-	--unknown: #8a94a6;
-	--accent: #79aec4;
+	--glass-1: rgba(255, 255, 255, 0.045);
+	--glass-2: rgba(255, 255, 255, 0.07);
+	--glass-3: rgba(255, 255, 255, 0.1);
+	--edge: rgba(255, 255, 255, 0.09);
+	--edge-strong: rgba(255, 255, 255, 0.17);
+	--row-hover: rgba(255, 255, 255, 0.045);
 
-	--radius: 6px;
+	--text: #e8eff7;
+	--muted: #9aa7ba;
+	--faint: #6b7789;
+
+	--up: #3ed598;
+	--down: #ff6e62;
+	--warn: #f5be5c;
+	--unknown: #7c899b;
+	--accent: #a9b6ff;
+	--accent-ink: #0b1020;
+
+	--radius-panel: 18px;
+	--radius-control: 12px;
+	--radius-row: 10px;
+
+	--blur: 18px;
+	--shadow-glass:
+		inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 1px rgba(255, 255, 255, 0.02),
+		0 18px 40px -20px rgba(0, 0, 0, 0.85), 0 0 42px -26px rgba(169, 182, 255, 0.5);
+	--shadow-lift:
+		inset 0 1px 0 rgba(255, 255, 255, 0.18), 0 26px 50px -22px rgba(0, 0, 0, 0.9),
+		0 0 60px -30px rgba(169, 182, 255, 0.55);
+
 	--font-sans: 'IBM Plex Sans', system-ui, sans-serif;
 	--font-mono: 'IBM Plex Mono', ui-monospace, monospace;
 
@@ -37,13 +54,31 @@ body {
 	padding: 0;
 }
 
+/* The grid is what the glass actually blurs; without a structured backdrop the effect is invisible. */
+body::before {
+	content: '';
+	position: fixed;
+	inset: 0;
+	z-index: -1;
+	background-color: var(--bg);
+	background-image:
+		radial-gradient(900px 420px at 50% -12%, rgba(169, 182, 255, 0.09), transparent 72%),
+		linear-gradient(rgba(255, 255, 255, 0.026) 1px, transparent 1px),
+		linear-gradient(90deg, rgba(255, 255, 255, 0.026) 1px, transparent 1px);
+	background-size:
+		auto,
+		44px 44px,
+		44px 44px;
+}
+
 body {
-	background: var(--bg);
+	background: transparent;
 	color: var(--text);
 	font-family: var(--font-sans);
 	font-size: 15px;
 	line-height: 1.55;
 	-webkit-font-smoothing: antialiased;
+	min-height: 100vh;
 }
 
 a {
@@ -66,7 +101,7 @@ textarea {
 :focus-visible {
 	outline: 2px solid var(--accent);
 	outline-offset: 2px;
-	border-radius: 3px;
+	border-radius: 4px;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -82,11 +117,28 @@ textarea {
 input,
 select,
 textarea {
-	background: var(--bg);
-	border: 1px solid var(--border);
-	border-radius: var(--radius);
-	padding: 0.5rem 0.7rem;
+	background: rgba(255, 255, 255, 0.04);
+	border: 1px solid var(--edge);
+	border-radius: var(--radius-control);
+	padding: 0.5rem 0.75rem;
 	color: var(--text);
+	transition:
+		border-color 140ms ease,
+		background 140ms ease;
+}
+
+input:hover,
+select:hover,
+textarea:hover {
+	border-color: var(--edge-strong);
+}
+
+input:focus,
+select:focus,
+textarea:focus {
+	border-color: var(--accent);
+	background: rgba(255, 255, 255, 0.06);
+	outline: none;
 }
 
 input::placeholder,
@@ -94,35 +146,117 @@ textarea::placeholder {
 	color: var(--faint);
 }
 
+select option {
+	background: #131924;
+	color: var(--text);
+}
+
 .btn {
 	display: inline-flex;
 	align-items: center;
 	gap: 0.45rem;
-	background: var(--raised);
-	border: 1px solid var(--border);
-	border-radius: var(--radius);
-	padding: 0.5rem 1.1rem;
+	background: var(--glass-2);
+	border: 1px solid var(--edge);
+	border-radius: var(--radius-control);
+	padding: 0.5rem 1.05rem;
 	cursor: pointer;
 	color: var(--text);
 	font-weight: 500;
+	transition:
+		background 140ms ease,
+		border-color 140ms ease,
+		transform 140ms ease;
 }
 
-.btn:hover {
-	border-color: var(--muted);
+.btn:hover:not(:disabled) {
+	background: var(--glass-3);
+	border-color: var(--edge-strong);
+}
+
+.btn:active:not(:disabled) {
+	transform: translateY(1px);
 }
 
 .btn:disabled {
-	opacity: 0.5;
+	opacity: 0.45;
 	cursor: default;
 }
 
 .btn-primary {
 	background: var(--accent);
-	border-color: var(--accent);
-	color: #0d1420;
+	border-color: transparent;
+	color: var(--accent-ink);
+	font-weight: 600;
 }
 
-.btn-primary:hover {
-	background: #8fc0d4;
-	border-color: #8fc0d4;
+.btn-primary:hover:not(:disabled) {
+	background: #bcc6ff;
+	border-color: transparent;
+}
+
+.btn-ghost {
+	background: transparent;
+	border-color: transparent;
+	color: var(--muted);
+}
+
+.btn-ghost:hover:not(:disabled) {
+	background: var(--glass-2);
+	border-color: var(--edge);
+	color: var(--text);
+}
+
+.btn.tiny {
+	padding: 0.28rem 0.7rem;
+	font-size: 0.82rem;
+	border-radius: 9px;
+}
+
+/* Frosted surface. The top edge highlight is what makes it read as glass rather than a grey box. */
+.panel,
+.glass {
+	position: relative;
+	background: var(--glass-1);
+	border: 1px solid var(--edge);
+	border-radius: var(--radius-panel);
+	box-shadow: var(--shadow-glass);
+	backdrop-filter: blur(var(--blur)) saturate(1.25);
+	-webkit-backdrop-filter: blur(var(--blur)) saturate(1.25);
+}
+
+.panel::before,
+.glass::before {
+	content: '';
+	position: absolute;
+	inset: 0 0 auto 0;
+	height: 1px;
+	border-radius: inherit;
+	background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.24), transparent);
+	pointer-events: none;
+}
+
+.mono {
+	font-family: var(--font-mono);
+	font-variant-numeric: tabular-nums;
+}
+
+.faint {
+	color: var(--faint);
+}
+
+.note {
+	color: var(--muted);
+	display: flex;
+	gap: 1rem;
+	align-items: center;
+	flex-wrap: wrap;
+}
+
+.note.error {
+	color: var(--down);
+}
+
+.tablewrap {
+	overflow-x: auto;
+	overscroll-behavior-x: contain;
 }

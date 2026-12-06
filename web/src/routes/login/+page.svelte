@@ -25,7 +25,7 @@
 </svelte:head>
 
 <main>
-	<section aria-labelledby="signin">
+	<section class="glass">
 		<p class="eyebrow" aria-hidden="true">
 			<span class="mark"></span>
 		</p>
@@ -57,54 +57,74 @@
 		place-items: center;
 		padding: 1.5rem;
 	}
+
 	section {
 		width: 100%;
-		max-width: 21rem;
-		padding: 2.25rem 2rem 2.5rem;
-		background: var(--surface);
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
+		max-width: 22rem;
+		padding: 2rem 1.85rem 2.1rem;
+		animation: rise 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
 	}
+
+	@keyframes rise {
+		from {
+			opacity: 0;
+			transform: translateY(10px) scale(0.985);
+		}
+		to {
+			opacity: 1;
+			transform: none;
+		}
+	}
+
 	.eyebrow {
-		margin: 0 0 0.75rem;
+		margin: 0 0 0.9rem;
 		line-height: 0;
 	}
+
 	.mark {
 		display: inline-block;
-		width: 11px;
-		height: 11px;
+		width: 10px;
+		height: 10px;
 		border-radius: 50%;
 		background: var(--up);
-		box-shadow: 0 0 0 4px color-mix(in srgb, var(--up) 20%, transparent);
+		box-shadow:
+			0 0 0 4px color-mix(in srgb, var(--up) 16%, transparent),
+			0 0 16px color-mix(in srgb, var(--up) 60%, transparent);
 	}
+
 	h1 {
 		margin: 0;
-		font-size: 1.7rem;
+		font-size: 1.72rem;
 		font-weight: 600;
-		letter-spacing: -0.02em;
+		letter-spacing: -0.025em;
 	}
+
 	.lede {
-		margin: 0.3rem 0 1.6rem;
+		margin: 0.3rem 0 1.7rem;
 		color: var(--muted);
 	}
+
 	form {
 		display: flex;
 		flex-direction: column;
-		gap: 1rem;
+		gap: 0.8rem;
 	}
+
 	label {
 		display: flex;
 		flex-direction: column;
 		gap: 0.35rem;
 		font-size: 0.9rem;
 		font-weight: 500;
+		color: var(--muted);
 	}
+
 	.error {
 		margin: 0;
 		padding: 0.55rem 0.75rem;
-		border: 1px solid color-mix(in srgb, var(--down) 45%, var(--border));
-		border-radius: var(--radius);
-		background: color-mix(in srgb, var(--down) 10%, transparent);
+		border: 1px solid color-mix(in srgb, var(--down) 45%, var(--edge));
+		border-radius: var(--radius-control);
+		background: color-mix(in srgb, var(--down) 12%, transparent);
 		color: var(--down);
 		font-size: 0.9rem;
 	}

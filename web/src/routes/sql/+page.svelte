@@ -39,7 +39,7 @@
 	rejected.
 </p>
 
-<div class="editor">
+<div class="editor panel">
 	<textarea
 		bind:value={sql}
 		onkeydown={onKeydown}
@@ -93,89 +93,108 @@
 <style>
 	.ro-note {
 		margin: 0 0 1rem;
-		padding: 0.55rem 0.85rem;
-		border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--border));
-		border-radius: var(--radius);
-		background: color-mix(in srgb, var(--warn) 7%, transparent);
+		padding: 0.5rem 0.85rem;
+		border: 1px solid color-mix(in srgb, var(--warn) 30%, var(--edge));
+		border-radius: var(--radius-control);
+		background: color-mix(in srgb, var(--warn) 8%, transparent);
 		color: var(--warn);
-		font-size: 0.87rem;
+		font-size: 0.86rem;
 		max-width: 46rem;
 	}
+
 	.editor {
 		display: flex;
 		flex-direction: column;
-		gap: 0.5rem;
-		margin-bottom: 1.5rem;
+		gap: 0.65rem;
+		padding: 0.9rem;
+		margin-bottom: 1.25rem;
 	}
+
 	textarea {
 		font-family: var(--font-mono);
 		font-size: 0.9rem;
 		resize: vertical;
 		min-height: 7rem;
 		padding: 0.8rem 1rem;
-		line-height: 1.5;
+		line-height: 1.55;
+		background: rgba(0, 0, 0, 0.28);
+		border-color: rgba(255, 255, 255, 0.07);
 	}
+
 	.runbar {
 		display: flex;
 		align-items: center;
 		justify-content: space-between;
 		gap: 1rem;
 	}
+
 	.hint {
 		color: var(--faint);
-		font-size: 0.8rem;
+		font-size: 0.79rem;
 	}
+
 	.meta {
 		margin: 0 0 0.6rem;
 		color: var(--muted);
 		font-family: var(--font-mono);
 		font-size: 0.83rem;
 	}
+
 	.query-error {
 		margin: 0 0 1rem;
 		padding: 0.55rem 0.85rem;
-		border: 1px solid color-mix(in srgb, var(--down) 45%, var(--border));
-		border-radius: var(--radius);
-		background: color-mix(in srgb, var(--down) 10%, transparent);
+		border: 1px solid color-mix(in srgb, var(--down) 45%, var(--edge));
+		border-radius: var(--radius-control);
+		background: color-mix(in srgb, var(--down) 11%, transparent);
 		color: var(--down);
 		font-family: var(--font-mono);
 		font-size: 0.85rem;
 		white-space: pre-wrap;
 	}
+
 	.tablewrap {
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
+		border: 1px solid var(--edge);
+		border-radius: var(--radius-panel);
+		background: var(--glass-1);
 		overflow: auto;
 		max-height: 60vh;
+		backdrop-filter: blur(var(--blur));
+		-webkit-backdrop-filter: blur(var(--blur));
 	}
+
 	table {
 		width: 100%;
 		border-collapse: collapse;
 		font-size: 0.86rem;
 	}
+
 	th {
 		text-align: left;
 		padding: 0.55rem 0.75rem;
-		border-bottom: 1px solid var(--border);
-		background: var(--surface);
+		border-bottom: 1px solid var(--edge);
+		background: rgba(12, 17, 24, 0.92);
 		font-weight: 500;
 		color: var(--muted);
 		font-family: var(--font-mono);
-		font-size: 0.8rem;
+		font-size: 0.79rem;
 		position: sticky;
 		top: 0;
+		backdrop-filter: blur(8px);
 	}
+
 	td {
 		padding: 0.4rem 0.75rem;
-		border-bottom: 1px solid var(--border-soft);
+		border-bottom: 1px solid rgba(255, 255, 255, 0.045);
 	}
+
+	tbody tr:hover {
+		background: var(--row-hover);
+	}
+
 	.mono {
 		font-family: var(--font-mono);
 		font-size: 0.8rem;
 		white-space: pre-wrap;
 		word-break: break-word;
-	}
-	.note {
-		color: var(--muted);
 	}
 </style>
