@@ -85,7 +85,11 @@ pub fn parse_traefik_line(raw: &str) -> Option<ParsedEntry> {
     }
     let value: Value = serde_json::from_str(trimmed).ok()?;
     let object = value.as_object()?;
-    let request = object.get("Request").and_then(|value| value.as_object());
+    let nested = object.get("Request").and_then(|value| value.as_object());
+
+    let field = |flat: &str, deep: &str| -> Option<&Value> {
+        object.get(flat).or_else(|| nested.and_then(|request| request.get(deep)))
+    };
 
     let ts = object
         .get("StartUTC")
@@ -93,23 +97,21 @@ pub fn parse_traefik_line(raw: &str) -> Option<ParsedEntry> {
         .and_then(|value| value.as_str())
         .and_then(parse_rfc3339)?;
 
-    let method = request
-        .and_then(|request| request.get("Method"))
+    let method = field("RequestMethod", "Method")
         .and_then(|value| value.as_str())
         .map(str::to_owned);
-    let path = request
-        .and_then(|request| request.get("Path"))
+    let path = field("RequestPath", "Path")
         .and_then(|value| value.as_str())
         .map(str::to_owned);
-    let status = request
-        .and_then(|request| request.get("StatusCode"))
+    let status = field("DownstreamStatus", "StatusCode")
+        .or_else(|| object.get("OriginStatus"))
         .and_then(|value| value.as_i64().or_else(|| value.as_str()?.parse().ok()));
-    let user_agent = request
-        .and_then(|request| request.get("UserAgent"))
+    let user_agent = field("request_User-Agent", "UserAgent")
+        .or_else(|| field("UserAgent", "UserAgent"))
         .and_then(|value| value.as_str())
         .map(str::to_owned);
-    let host = request
-        .and_then(|request| request.get("Host"))
+    let host = field("RequestHost", "Host")
+        .or_else(|| field("request_Host", "Host"))
         .and_then(|value| value.as_str())
         .map(str::to_owned);
     let ip = object
@@ -256,6 +258,20 @@ mod tests {
     use super::*;
 
     const JSON_LINE: &str = r#"{"ClientAddr":"203.0.113.7:50123","RouterName":"web@docker","Request":{"Method":"GET","Path":"/artikel","Host":"jevbeez.hityo.cloud","UserAgent":"Mozilla/5.0","StatusCode":200},"StartUTC":"2026-12-06T11:00:00Z"}"#;
+
+    const FLAT_LINE: &str = r#"{"ClientAddr":"104.22.66.181:26252","ClientHost":"104.22.66.181","DownstreamStatus":200,"OriginStatus":200,"RequestMethod":"GET","RequestPath":"/","RequestHost":"vigilix.hityo.cloud","request_User-Agent":"curl/8.9","RouterName":"vigilix@docker","StartUTC":"2026-12-06T12:19:00Z"}"#;
+
+    #[test]
+    fn parses_traefik_flat_v3_line() {
+        let parsed = parse_traefik_line(FLAT_LINE).unwrap();
+        assert_eq!(parsed.host.as_deref(), Some("vigilix.hityo.cloud"));
+        assert_eq!(parsed.line.method.as_deref(), Some("GET"));
+        assert_eq!(parsed.line.path.as_deref(), Some("/"));
+        assert_eq!(parsed.line.status, Some(200));
+        assert_eq!(parsed.line.ip.as_deref(), Some("104.22.66.181"));
+        assert_eq!(parsed.line.user_agent.as_deref(), Some("curl/8.9"));
+        assert!(parsed.line.ts > 0);
+    }
 
     #[test]
     fn parses_traefik_json_line() {
