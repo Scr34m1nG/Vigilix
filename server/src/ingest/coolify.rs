@@ -105,7 +105,12 @@ fn remote_app(app: CoolifyApp) -> Option<RemoteApp> {
 }
 
 fn compose_domain(domains: &Option<serde_json::Value>) -> Option<String> {
-    let object = domains.as_ref()?.as_object()?;
+    let raw = domains.as_ref()?;
+    let parsed = match raw {
+        serde_json::Value::String(text) => serde_json::from_str(text).ok()?,
+        other => other.clone(),
+    };
+    let object = parsed.as_object()?;
     object.values().find_map(|entry| {
         entry
             .get("domain")
@@ -172,6 +177,21 @@ mod tests {
             "u1",
             "web",
             serde_json::json!({"web": {"domain": "https://jevbeez.hityo.cloud"}}),
+        );
+        assert_eq!(
+            remote_app(mapped).unwrap().url,
+            "https://jevbeez.hityo.cloud"
+        );
+    }
+
+    #[test]
+    fn parses_compose_domain_encoded_as_json_string() {
+        let mapped = compose_app(
+            "u1",
+            "web",
+            serde_json::Value::String(
+                "{\"web\":{\"domain\":\"https:\\/\\/jevbeez.hityo.cloud\"}}".into(),
+            ),
         );
         assert_eq!(
             remote_app(mapped).unwrap().url,
