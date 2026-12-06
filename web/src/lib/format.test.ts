@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { countryFlag, countryLabel, fmtCount, fmtMs, fmtPct, fmtTsShort, sparklinePoints } from './format';
+import { countryCode, countryFlag, countryLabel, fmtCount, fmtMs, fmtPct, fmtTsShort, sparklinePoints } from './format';
 
 describe('fmtMs', () => {
 	it('renders null as em dash', () => {
@@ -68,6 +68,19 @@ describe('countryLabel', () => {
 	it('renders null as em dash', () => {
 		expect(countryLabel(null)).toBe('—');
 		expect(countryLabel('USA')).toBe('—');
+	});
+});
+
+describe('countryCode', () => {
+	it('upper-cases a valid code', () => {
+		expect(countryCode('id')).toBe('ID');
+		expect(countryCode('DE')).toBe('DE');
+	});
+	it('falls back to em dash for missing or malformed codes', () => {
+		expect(countryCode(null)).toBe('—');
+		expect(countryCode('')).toBe('—');
+		expect(countryCode('USA')).toBe('—');
+		expect(countryCode('1D')).toBe('—');
 	});
 });
 

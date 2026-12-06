@@ -43,6 +43,12 @@ export function countryLabel(code: string | null): string {
 	return `${flag} ${code.toUpperCase()}`;
 }
 
+/* Flags need an emoji font that most desktop Linux/Windows installs lack, so tables use the code. */
+export function countryCode(code: string | null): string {
+	if (!code || !/^[a-zA-Z]{2}$/.test(code)) return '—';
+	return code.toUpperCase();
+}
+
 export function sparklinePoints(values: number[], width: number, height: number, pad = 2): string {
 	const n = values.length;
 	if (n === 0) return '';

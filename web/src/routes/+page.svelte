@@ -162,12 +162,12 @@
 		flex-direction: column;
 		gap: 1rem;
 		padding: 1.15rem 1.2rem 1.05rem;
-		animation: lift 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
+		animation: lift 460ms var(--spring) both;
 		animation-delay: calc(var(--i) * 55ms);
 		transition:
-			transform 200ms ease,
-			box-shadow 200ms ease,
-			border-color 200ms ease;
+			transform 300ms var(--spring),
+			box-shadow 240ms ease,
+			border-color 240ms ease;
 	}
 
 	@keyframes lift {
@@ -182,9 +182,13 @@
 	}
 
 	.tile:hover {
-		transform: translateY(-2px);
+		transform: translateY(-3px) scale(1.004);
 		box-shadow: var(--shadow-lift);
 		border-color: var(--edge-strong);
+	}
+
+	.tile:active {
+		transform: translateY(-1px) scale(0.998);
 	}
 
 	.tile.down {

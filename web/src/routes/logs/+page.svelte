@@ -4,7 +4,7 @@
 	import { onMount } from 'svelte';
 	import { api, type LogsPage, type VisitorsPage } from '$lib/api';
 	import { buildLogQuery } from '$lib/logs';
-	import { countryLabel, fmtMs, fmtTsShort, fmtTs } from '$lib/format';
+	import { countryCode, fmtMs, fmtTsShort, fmtTs } from '$lib/format';
 
 	type Tab = 'traffic' | 'requests';
 	let tab = $state<Tab>('traffic');
@@ -225,11 +225,11 @@
 										onclick={() => toggleVisitor(v.ip)}
 										title={open ? 'Hide sites this IP touched' : 'Show sites this IP touched'}
 									>
-										<span class="chev" aria-hidden="true">{open ? '▾' : '▸'}</span>
+										<span class="chev" aria-hidden="true"></span>
 										<span class="mono">{v.ip}</span>
 									</button>
 								</td>
-								<td class="mono">{countryLabel(v.country)}</td>
+								<td class="mono">{countryCode(v.country)}</td>
 								<td class="mono num">{v.hits}</td>
 								<td class="mono num">{v.app_count}</td>
 								<td class="mono dim" title={fmtTs(v.first_seen)}>{fmtTsShort(v.first_seen)}</td>
@@ -331,7 +331,7 @@
 										onclick={() => toggleRow(key)}
 										title="Show request details"
 									>
-										<span class="chev" aria-hidden="true">{open ? '▾' : '▸'}</span>
+										<span class="chev" aria-hidden="true"></span>
 										{fmtTsShort(entry.ts)}
 									</button>
 								</td>
@@ -343,7 +343,7 @@
 									{:else}—{/if}
 								</td>
 								<td class="mono num">{fmtMs(entry.response_ms)}</td>
-								<td class="mono">{countryLabel(entry.country)}</td>
+								<td class="mono">{countryCode(entry.country)}</td>
 							</tr>
 							{#if open}
 								<tr class="detail">
@@ -374,6 +374,7 @@
 		align-items: center;
 		gap: 1rem;
 		margin-bottom: 1rem;
+		animation: fade-slide 300ms var(--spring) both;
 	}
 
 	.tabs {
@@ -395,8 +396,13 @@
 		font-size: 0.92rem;
 		font-weight: 500;
 		transition:
-			color 140ms ease,
-			background 140ms ease;
+			color 160ms ease,
+			background 160ms ease,
+			transform 260ms var(--spring);
+	}
+
+	.tabs button:active {
+		transform: scale(0.96);
 	}
 
 	.tabs button:hover {
@@ -412,6 +418,8 @@
 
 	.panel {
 		padding: 1rem 1.1rem 1.15rem;
+		animation: fade-slide 380ms var(--spring) both;
+		animation-delay: 50ms;
 	}
 
 	.toolbar {
@@ -563,11 +571,23 @@
 		color: var(--accent);
 	}
 
+	/* CSS-drawn chevron: no glyph dependency, and it rotates with spring easing. */
 	.chev {
-		color: var(--faint);
-		width: 0.7rem;
+		width: 0.42rem;
+		height: 0.42rem;
 		flex: none;
-		font-size: 0.7rem;
+		margin-right: 0.25rem;
+		border-right: 1.5px solid var(--faint);
+		border-bottom: 1.5px solid var(--faint);
+		transform: rotate(-45deg);
+		transition:
+			transform 320ms var(--spring),
+			border-color 180ms ease;
+	}
+
+	tr.open .chev {
+		border-color: var(--accent);
+		transform: rotate(45deg) translate(-1px, -1px);
 	}
 
 	.status {
@@ -608,6 +628,19 @@
 		background: rgba(0, 0, 0, 0.24);
 		border: 1px solid rgba(255, 255, 255, 0.05);
 		white-space: normal;
+		animation: expand 300ms var(--spring) both;
+		transform-origin: top center;
+	}
+
+	@keyframes expand {
+		from {
+			opacity: 0;
+			transform: scaleY(0.9) translateY(-4px);
+		}
+		to {
+			opacity: 1;
+			transform: none;
+		}
 	}
 
 	.detail-body.req {

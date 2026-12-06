@@ -6,7 +6,6 @@
 
 :root {
 	--bg: #0a0e14;
-	--void: #070a0f;
 
 	--glass-1: rgba(255, 255, 255, 0.045);
 	--glass-2: rgba(255, 255, 255, 0.07);
@@ -41,6 +40,10 @@
 	--font-sans: 'IBM Plex Sans', system-ui, sans-serif;
 	--font-mono: 'IBM Plex Mono', ui-monospace, monospace;
 
+	/* Spring easing overshoots slightly then settles, so motion reads as physical. */
+	--spring: cubic-bezier(0.34, 1.42, 0.5, 1);
+	--spring-soft: cubic-bezier(0.28, 1.18, 0.42, 1);
+
 	color-scheme: dark;
 }
 
@@ -54,7 +57,7 @@ body {
 	padding: 0;
 }
 
-/* The grid is what the glass actually blurs; without a structured backdrop the effect is invisible. */
+/* The grid is the structure the glass blurs; without it the effect reads as flat grey. */
 body::before {
 	content: '';
 	position: fixed;
@@ -79,6 +82,7 @@ body {
 	line-height: 1.55;
 	-webkit-font-smoothing: antialiased;
 	min-height: 100vh;
+	animation: fade-in 260ms ease-out both;
 }
 
 a {
@@ -114,6 +118,26 @@ textarea {
 	}
 }
 
+@keyframes fade-slide {
+	from {
+		opacity: 0;
+		transform: translateY(8px);
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+@keyframes fade-in {
+	from {
+		opacity: 0;
+	}
+	to {
+		opacity: 1;
+	}
+}
+
 input,
 select,
 textarea {
@@ -123,8 +147,9 @@ textarea {
 	padding: 0.5rem 0.75rem;
 	color: var(--text);
 	transition:
-		border-color 140ms ease,
-		background 140ms ease;
+		border-color 160ms ease,
+		background 160ms ease,
+		box-shadow 200ms ease;
 }
 
 input:hover,
@@ -138,6 +163,7 @@ select:focus,
 textarea:focus {
 	border-color: var(--accent);
 	background: rgba(255, 255, 255, 0.06);
+	box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 	outline: none;
 }
 
@@ -163,9 +189,10 @@ select option {
 	color: var(--text);
 	font-weight: 500;
 	transition:
-		background 140ms ease,
-		border-color 140ms ease,
-		transform 140ms ease;
+		background 160ms ease,
+		border-color 160ms ease,
+		transform 280ms var(--spring),
+		box-shadow 200ms ease;
 }
 
 .btn:hover:not(:disabled) {
@@ -174,7 +201,7 @@ select option {
 }
 
 .btn:active:not(:disabled) {
-	transform: translateY(1px);
+	transform: scale(0.96);
 }
 
 .btn:disabled {
@@ -192,6 +219,7 @@ select option {
 .btn-primary:hover:not(:disabled) {
 	background: #bcc6ff;
 	border-color: transparent;
+	box-shadow: 0 0 24px -6px color-mix(in srgb, var(--accent) 55%, transparent);
 }
 
 .btn-ghost {
@@ -212,7 +240,7 @@ select option {
 	border-radius: 9px;
 }
 
-/* Frosted surface. The top edge highlight is what makes it read as glass rather than a grey box. */
+/* Frosted surface: the inset top highlight is what makes it read as glass, not a grey box. */
 .panel,
 .glass {
 	position: relative;
