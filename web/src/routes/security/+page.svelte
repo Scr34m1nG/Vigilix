@@ -134,16 +134,14 @@
 		<div class="tablewrap" class:busy={loading}>
 			<table>
 				<colgroup>
-					<col style="width: 12%" />
-					<col style="width: 14%" />
-					<col style="width: 19%" />
-					<col style="width: 7%" />
 					<col style="width: 13%" />
-					<col style="width: 5%" />
+					<col style="width: 15%" />
+					<col style="width: 22%" />
 					<col style="width: 8%" />
-					<col style="width: 7%" />
-					<col style="width: 10%" />
-					<col style="width: 5%" />
+					<col style="width: 16%" />
+					<col style="width: 6%" />
+					<col style="width: 14%" />
+					<col style="width: 6%" />
 				</colgroup>
 				<thead>
 					<tr>
@@ -153,9 +151,7 @@
 						<th>Status</th>
 						<th>IP</th>
 						<th>Country</th>
-						<th>Browser</th>
-						<th>OS</th>
-						<th>Device</th>
+						<th>Client</th>
 						<th>Bot</th>
 					</tr>
 				</thead>
@@ -183,11 +179,7 @@
 							</td>
 							<td class="mono cell" title={entry.ip}>{entry.ip}</td>
 							<td class="mono">{countryCode(entry.country)}</td>
-							<td class="cell">{entry.browser ?? '—'}</td>
-							<td class="cell">{entry.os ?? '—'}</td>
-							<td>
-								<span class="cell">{deviceLabel(entry.device, false)}</span>
-							</td>
+							<td class="cell client" title="{entry.browser ?? 'unknown'} / {entry.os ?? 'unknown'}">{deviceLabel(entry.device, false)} / {entry.browser ?? '-'}</td>
 							<td>
 								{#if entry.is_bot}
 									<span class="chip bot">bot</span>
@@ -198,7 +190,7 @@
 						</tr>
 						{#if open}
 							<tr class="detail">
-								<td colspan="10">
+								<td colspan="8">
 									<div class="detail-body">
 										<div><span class="k">User agent</span><span class="v mono">{entry.user_agent ?? '—'}</span></div>
 										<div><span class="k">Target</span><span class="v mono">{entry.app_name} · {entry.app_id}</span></div>
@@ -208,7 +200,7 @@
 						{/if}
 					{:else}
 						<tr>
-							<td colspan="10" class="none">
+							<td colspan="8" class="none">
 								No {onlyFailed ? 'failed ' : ''}login attempts were recorded in the last {days} days.
 							</td>
 						</tr>
@@ -217,7 +209,7 @@
 			</table>
 		</div>
 	{:else if loading}
-		<p class="note">Loading login attempts…</p>
+	<p class="note">Loading login attempts...</p>
 	{/if}
 </section>
 
@@ -318,7 +310,7 @@
 
 	table {
 		width: 100%;
-		min-width: 54rem;
+		min-width: 46rem;
 		border-collapse: collapse;
 		table-layout: fixed;
 		font-size: 0.87rem;
