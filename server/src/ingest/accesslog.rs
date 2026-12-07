@@ -60,13 +60,21 @@ pub fn ingest_file(db: &Db, path: &Path, apps: &[(String, String)]) -> std::io::
             break;
         }
         match parse_traefik_line(&line) {
-            Some(parse) => match match_app(apps, &parse.host, &parse.domain) {
-                Some(app_id) => {
-                    summary.ingested += 1;
-                    inserted.push((app_id, parse.line));
+            Some(parse) => {
+                // Vigilix polls the Coolify API every cycle; recording its own calls would inflate
+                // traffic, bot share and daily telemetry with monitoring noise.
+                if is_self_request(parse.line.path.as_deref()) {
+                    summary.unparsed += 1;
+                    continue;
                 }
-                None => summary.unparsed += 1,
-            },
+                match match_app(apps, &parse.host, &parse.domain) {
+                    Some(app_id) => {
+                        summary.ingested += 1;
+                        inserted.push((app_id, parse.line));
+                    }
+                    None => summary.unparsed += 1,
+                }
+            }
             None => summary.unparsed += 1,
         }
     }
@@ -74,6 +82,11 @@ pub fn ingest_file(db: &Db, path: &Path, apps: &[(String, String)]) -> std::io::
     write_rows(db, &inserted, size)?;
     rotate_if_oversized(db, path)?;
     Ok(summary)
+}
+
+fn is_self_request(path: Option<&str>) -> bool {
+    const COOLIFY_API_PREFIX: &str = "/api/v1/";
+    path.is_some_and(|path| path.starts_with(COOLIFY_API_PREFIX))
 }
 
 fn rotate_if_oversized(db: &Db, path: &Path) -> std::io::Result<()> {
@@ -513,6 +526,15 @@ mod tests {
         assert_eq!(std::fs::metadata(&path).unwrap().len(), ROTATE_THRESHOLD_BYTES);
         assert_eq!(read_offset(&db), 4096);
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn self_requests_are_ignored() {
+        assert!(is_self_request(Some("/api/v1/services/abc")));
+        assert!(is_self_request(Some("/api/v1/applications")));
+        assert!(!is_self_request(Some("/api/login")));
+        assert!(!is_self_request(Some("/")));
+        assert!(!is_self_request(None));
     }
 
     #[test]

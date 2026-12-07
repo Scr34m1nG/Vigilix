@@ -65,12 +65,13 @@ pub struct UaInfo {
 
 pub fn parse(ua: Option<&str>) -> UaInfo {
     let Some(lower) = ua.map(str::to_ascii_lowercase).filter(|text| !text.trim().is_empty()) else {
-        // Unknown traffic is not a verified human.
+        // A missing UA is unknown, not proof of a bot: real browsers reach this via proxies and
+        // fetch metadata requests, and probing/health checks do too. Only named tools are bots.
         return UaInfo {
             device: UNKNOWN,
             browser: UNKNOWN,
             os: UNKNOWN,
-            is_bot: true,
+            is_bot: false,
         };
     };
     let is_bot = has(&lower, BOT_TOKENS);
@@ -259,13 +260,13 @@ mod tests {
     }
 
     #[test]
-    fn empty_and_missing_user_agent_is_unknown_bot() {
+    fn empty_and_missing_user_agent_is_unknown_not_bot() {
         for ua in [None, Some(""), Some("   ")] {
             let info = parse(ua);
             assert_eq!(info.device, "unknown", "{ua:?}");
             assert_eq!(info.browser, "unknown", "{ua:?}");
             assert_eq!(info.os, "unknown", "{ua:?}");
-            assert!(info.is_bot);
+            assert!(!info.is_bot, "{ua:?} must not be assumed to be a bot");
         }
     }
 

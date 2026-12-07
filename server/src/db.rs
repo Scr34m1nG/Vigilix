@@ -98,6 +98,10 @@ UPDATE request_logs
      OR LOWER(user_agent) LIKE '%sqlmap%'
      OR LOWER(user_agent) LIKE '%nikto%'
    );
+"#, r#"
+DELETE FROM request_logs WHERE path LIKE '/api/v1/%';
+"#, r#"
+UPDATE request_logs SET is_bot = 0, device = 'unknown' WHERE is_bot = 1 AND user_agent IS NULL;
 "#];
 
 #[derive(Clone, Debug)]
